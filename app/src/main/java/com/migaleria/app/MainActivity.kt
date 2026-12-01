@@ -1,0 +1,675 @@
+package com.migaleria.app
+
+import android.Manifest
+import android.app.Activity
+import android.app.AlertDialog
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.text.InputType
+import android.view.Gravity
+import android.util.TypedValue
+import android.view.View
+import android.view.ViewGroup
+import android.widget.Button
+import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.SeekBar
+import android.widget.Switch
+import android.widget.TextView
+import android.widget.Toast
+
+class MainActivity : Activity() {
+
+    private val reqPerm = 1
+    private val reqBg = 2
+
+    private lateinit var root: FrameLayout
+    private lateinit var bgImage: ImageView
+    private lateinit var bgShade: View
+    private lateinit var content: LinearLayout
+    private var appliedBg = ""
+    private var fg = Color.WHITE
+
+    private val palette = listOf(
+        0xFF1E88E5.toInt(), 0xFF25D366.toInt(), 0xFF8E24AA.toInt(), 0xFFE53935.toInt(),
+        0xFFFBC02D.toInt(), 0xFFFB8C00.toInt(), 0xFFEC4899.toInt(), 0xFF00897B.toInt(),
+        0xFF6D4C41.toInt(), 0xFF757575.toInt(), 0xFF29B6F6.toInt(), 0xFF9CCC65.toInt()
+    )
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+
+        root = FrameLayout(this)
+
+        bgImage = ImageView(this)
+        bgImage.scaleType = ImageView.ScaleType.CENTER_CROP
+        bgImage.visibility = View.GONE
+        root.addView(bgImage, FrameLayout.LayoutParams(MATCH, MATCH))
+
+        bgShade = View(this)
+        bgShade.setBackgroundColor(0x55000000)
+        bgShade.visibility = View.GONE
+        root.addView(bgShade, FrameLayout.LayoutParams(MATCH, MATCH))
+
+        content = LinearLayout(this)
+        content.orientation = LinearLayout.VERTICAL
+        content.setPadding(dp(6), dp(6), dp(6), dp(24))
+        val scroll = ScrollView(this)
+        scroll.isVerticalScrollBarEnabled = false
+        scroll.addView(content)
+        root.addView(scroll, FrameLayout.LayoutParams(MATCH, MATCH))
+
+        setContentView(root)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        applyBackground()
+        if (hasPermission()) {
+            render()
+            MediaRepo.loadAsync(this) { render() }
+        } else {
+            renderNoPermission()
+        }
+    }
+
+    // ---------------- Permiso ----------------
+    private fun neededPermissions(): Array<String> {
+        return if (Build.VERSION.SDK_INT >= 33) {
+            arrayOf(Manifest.permission.READ_MEDIA_IMAGES, Manifest.permission.READ_MEDIA_VIDEO)
+        } else {
+            arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
+        }
+    }
+
+    private fun hasPermission(): Boolean {
+        for (p in neededPermissions()) {
+            if (checkSelfPermission(p) != PackageManager.PERMISSION_GRANTED) return false
+        }
+        return true
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == reqPerm) {
+            if (hasPermission()) {
+                render()
+                MediaRepo.loadAsync(this) { render() }
+            } else {
+                Toast.makeText(this, "Sin permiso no puedo mostrar tus fotos", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    private fun renderNoPermission() {
+        content.removeAllViews()
+        content.addView(headerRow())
+        val msg = TextView(this)
+        msg.text = "Mi Galería necesita permiso para ver tus fotos y vídeos.\nSolo se leen en tu móvil, no se envían a ningún sitio."
+        msg.textSize = 15f
+        styleText(msg)
+        msg.setPadding(dp(12), dp(24), dp(12), dp(12))
+        content.addView(msg)
+        val btn = Button(this)
+        btn.text = "Dar permiso"
+        btn.setOnClickListener { requestPermissions(neededPermissions(), reqPerm) }
+        content.addView(btn)
+    }
+
+    // ---------------- Fondo ----------------
+    private fun applyBackground() {
+        val mode = BackgroundStore.get(this)
+        if (mode == appliedBg) return
+        appliedBg = mode
+        if (mode.startsWith("img:")) {
+            val bmp = loadFull(this, Uri.parse(mode.substring(4)), 1600)
+            if (bmp != null) {
+                bgImage.setImageBitmap(bmp)
+                bgImage.visibility = View.VISIBLE
+                bgShade.visibility = View.VISIBLE
+                root.setBackgroundColor(Color.BLACK)
+                fg = Color.WHITE
+                return
+            }
+        }
+        bgImage.visibility = View.GONE
+        bgShade.visibility = View.GONE
+        val idx = if (mode.startsWith("preset:")) (mode.substring(7).toIntOrNull() ?: 0) else 0
+        val p = BackgroundStore.presets[idx.coerceIn(0, BackgroundStore.presets.size - 1)]
+        root.background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(p.top, p.bottom))
+        val avg = Color.rgb(
+            (Color.red(p.top) + Color.red(p.bottom)) / 2,
+            (Color.green(p.top) + Color.green(p.bottom)) / 2,
+            (Color.blue(p.top) + Color.blue(p.bottom)) / 2
+        )
+        fg = textColorFor(avg)
+    }
+
+    // Texto legible sobre el fondo elegido (blanco con sombra en fondos oscuros, negro en claros)
+    private fun styleText(tv: TextView) {
+        tv.setTextColor(fg)
+        if (fg == Color.WHITE) {
+            tv.setShadowLayer(4f, 0f, 1f, Color.BLACK)
+        } else {
+            tv.setShadowLayer(0f, 0f, 0f, 0)
+        }
+    }
+
+    private fun refresh() {
+        if (hasPermission()) render() else renderNoPermission()
+    }
+
+    private fun showBackgroundDialog() {
+        val holder = arrayOfNulls<AlertDialog>(1)
+        val box = LinearLayout(this)
+        box.orientation = LinearLayout.VERTICAL
+        box.setPadding(dp(16), dp(8), dp(16), dp(8))
+
+        val pick = TextView(this)
+        pick.text = "📷 Elegir una imagen de mi galería…"
+        pick.textSize = 15f
+        pick.setTextColor(Color.WHITE)
+        pick.setPadding(dp(12), dp(12), dp(12), dp(12))
+        pick.background = rounded(0xFF546E7A.toInt(), dp(12).toFloat())
+        pick.setOnClickListener {
+            holder[0]?.dismiss()
+            pickBackgroundImage()
+        }
+        box.addView(pick)
+
+        val presets = BackgroundStore.presets
+        val cols = 4
+        var i = 0
+        while (i < presets.size) {
+            val row = LinearLayout(this)
+            row.orientation = LinearLayout.HORIZONTAL
+            row.setPadding(0, dp(10), 0, 0)
+            for (c in 0 until cols) {
+                val idx = i + c
+                if (idx < presets.size) {
+                    val p = presets[idx]
+                    val cell = LinearLayout(this)
+                    cell.orientation = LinearLayout.VERTICAL
+                    cell.gravity = Gravity.CENTER_HORIZONTAL
+
+                    val sw = View(this)
+                    val g = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(p.top, p.bottom))
+                    g.cornerRadius = dp(12).toFloat()
+                    g.setStroke(dp(1), 0x66888888)
+                    sw.background = g
+                    cell.addView(sw, LinearLayout.LayoutParams(dp(56), dp(56)))
+
+                    val nm = TextView(this)
+                    nm.text = p.name
+                    nm.textSize = 11f
+                    nm.gravity = Gravity.CENTER
+                    nm.maxLines = 1
+                    cell.addView(nm, LinearLayout.LayoutParams(MATCH, WRAP))
+
+                    cell.setOnClickListener {
+                        BackgroundStore.set(this, "preset:" + idx)
+                        applyBackground()
+                        refresh()
+                        holder[0]?.dismiss()
+                    }
+                    row.addView(cell, LinearLayout.LayoutParams(0, WRAP, 1f))
+                } else {
+                    row.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
+                }
+            }
+            box.addView(row, LinearLayout.LayoutParams(MATCH, WRAP))
+            i += cols
+        }
+
+        val sv = ScrollView(this)
+        sv.addView(box)
+        val dlg = AlertDialog.Builder(this)
+            .setTitle("Fondo del escritorio")
+            .setView(sv)
+            .setNegativeButton("Cerrar", null)
+            .create()
+        holder[0] = dlg
+        dlg.show()
+    }
+
+    private fun pickBackgroundImage() {
+        val i = Intent(Intent.ACTION_OPEN_DOCUMENT)
+        i.addCategory(Intent.CATEGORY_OPENABLE)
+        i.type = "image/*"
+        i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
+        try {
+            startActivityForResult(i, reqBg)
+        } catch (e: Exception) {
+            Toast.makeText(this, "No se pudo abrir el selector de imágenes", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == reqBg && resultCode == RESULT_OK) {
+            val uri = data?.data
+            if (uri != null) {
+                try {
+                    contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                } catch (e: Exception) {
+                    // algunas fuentes no lo permiten
+                }
+                BackgroundStore.set(this, "img:" + uri.toString())
+                applyBackground()
+                refresh()
+            }
+        }
+    }
+
+    // ---------------- Escritorio ----------------
+    private fun headerButton(label: String, onClick: () -> Unit): TextView {
+        val b = TextView(this)
+        b.text = label
+        b.textSize = 18f
+        b.gravity = Gravity.CENTER
+        b.setTextColor(Color.WHITE)
+        b.setPadding(dp(10), dp(6), dp(10), dp(6))
+        b.background = rounded(0x66000000, dp(16).toFloat())
+        b.setOnClickListener { onClick() }
+        return b
+    }
+
+    private fun headerRow(): View {
+        val row = FrameLayout(this)
+        row.setPadding(dp(6), dp(4), dp(6), dp(10))
+
+        // El título ocupa todo el ancho y va centrado en la pantalla
+        val title = TextView(this)
+        title.text = "Mi Galería"
+        title.textSize = 24f
+        title.setTypeface(title.typeface, Typeface.BOLD)
+        title.gravity = Gravity.CENTER
+        title.setTextColor(fg)
+        if (fg == Color.WHITE) {
+            title.setShadowLayer(6f, 0f, 2f, Color.BLACK)
+        } else {
+            title.setShadowLayer(0f, 0f, 0f, 0)
+        }
+        row.addView(title, FrameLayout.LayoutParams(MATCH, dp(44)))
+
+        // Los botones van a la derecha, encima, sin mover el título
+        val buttons = LinearLayout(this)
+        buttons.orientation = LinearLayout.HORIZONTAL
+        buttons.gravity = Gravity.CENTER_VERTICAL
+        buttons.addView(headerButton("🎨") { showBackgroundDialog() })
+        val lpWrench = LinearLayout.LayoutParams(WRAP, WRAP)
+        lpWrench.leftMargin = dp(6)
+        buttons.addView(headerButton("🔧") { showSettingsDialog() }, lpWrench)
+        val lp = FrameLayout.LayoutParams(WRAP, dp(44))
+        lp.gravity = Gravity.END or Gravity.CENTER_VERTICAL
+        row.addView(buttons, lp)
+        return row
+    }
+
+    private fun tile(
+        label: String,
+        icon: String,
+        color: Int,
+        shape: Int,
+        iconPx: Int,
+        framed: Boolean,
+        onClick: () -> Unit,
+        onLong: (() -> Unit)?
+    ): View {
+        val box = LinearLayout(this)
+        box.orientation = LinearLayout.VERTICAL
+        box.gravity = Gravity.CENTER_HORIZONTAL
+        box.setPadding(0, dp(2), 0, dp(2))
+
+        val ic = TextView(this)
+        ic.text = icon
+        ic.gravity = Gravity.CENTER
+        ic.includeFontPadding = false
+        ic.setTextColor(fg)
+        if (framed) {
+            ic.setTextSize(TypedValue.COMPLEX_UNIT_PX, iconPx * 0.47f)
+            ic.background = folderShape(color, shape, iconPx)
+        } else {
+            ic.setTextSize(TypedValue.COMPLEX_UNIT_PX, iconPx * 0.78f)
+        }
+        box.addView(ic, LinearLayout.LayoutParams(iconPx, iconPx))
+
+        val tv = TextView(this)
+        tv.text = label
+        tv.textSize = (11f * iconPx / dp(60)).coerceIn(9f, 18f)
+        tv.gravity = Gravity.CENTER
+        tv.maxLines = 2
+        styleText(tv)
+        val lp = LinearLayout.LayoutParams(MATCH, WRAP)
+        lp.topMargin = dp(3)
+        box.addView(tv, lp)
+
+        box.setOnClickListener { onClick() }
+        if (onLong != null) {
+            box.setOnLongClickListener {
+                onLong()
+                true
+            }
+        }
+        return box
+    }
+
+    private fun render() {
+        content.removeAllViews()
+        content.addView(headerRow())
+
+        val folders = FolderStore.all(this)
+        val valid = folders.map { it.id }.toSet()
+        val counts = HashMap<String, Int>()
+        for (m in MediaRepo.items) {
+            val f = FolderStore.folderIdOf(this, m, valid)
+            counts[f] = (counts[f] ?: 0) + 1
+        }
+
+        // Medidas según los ajustes
+        val avail = resources.displayMetrics.widthPixels - dp(12)
+        val gapH = dp(SettingsStore.gapH(this))
+        val gapV = dp(SettingsStore.gapV(this))
+        val wantPx = dp(SettingsStore.iconSize(this))
+        val framed = SettingsStore.framed(this)
+        val showCount = SettingsStore.showCount(this)
+        val colsSetting = SettingsStore.cols(this)
+
+        var tileW = minOf(maxOf(wantPx, dp(56)), avail)
+        val cols: Int
+        if (colsSetting <= 0) {
+            cols = maxOf(1, (avail + gapH) / (tileW + gapH))
+        } else {
+            cols = colsSetting
+            val maxW = (avail - (cols - 1) * gapH) / cols
+            if (tileW > maxW) tileW = maxW
+        }
+        tileW = maxOf(tileW, dp(20))
+        val iconPx = minOf(wantPx, tileW)
+
+        val tiles = ArrayList<View>()
+        for (f in folders) {
+            val n = counts[f.id] ?: 0
+            val label = if (showCount) f.name + "\n" + n else f.name
+            tiles.add(
+                tile(
+                    label, f.icon, f.color, f.shape, iconPx, framed,
+                    {
+                        val i = Intent(this, FolderActivity::class.java)
+                        i.putExtra("folder", f.id)
+                        startActivity(i)
+                    },
+                    { showFolderEditor(f) }
+                )
+            )
+        }
+        tiles.add(tile("Nueva carpeta", "＋", 0x55FFFFFF, 0, iconPx, framed, { showFolderEditor(null) }, null))
+
+        // Cuadrícula centrada; las filas se alinean a la izquierda
+        val grid = LinearLayout(this)
+        grid.orientation = LinearLayout.VERTICAL
+        var i = 0
+        while (i < tiles.size) {
+            val row = LinearLayout(this)
+            row.orientation = LinearLayout.HORIZONTAL
+            for (c in 0 until cols) {
+                val idx = i + c
+                if (idx < tiles.size) {
+                    val lp = LinearLayout.LayoutParams(tileW, WRAP)
+                    if (c < cols - 1) lp.rightMargin = gapH
+                    row.addView(tiles[idx], lp)
+                }
+            }
+            val rlp = LinearLayout.LayoutParams(WRAP, WRAP)
+            if (i + cols < tiles.size) rlp.bottomMargin = gapV
+            grid.addView(row, rlp)
+            i += cols
+        }
+        val glp = LinearLayout.LayoutParams(WRAP, WRAP)
+        glp.gravity = Gravity.CENTER_HORIZONTAL
+        content.addView(grid, glp)
+
+        val hint = TextView(this)
+        hint.text = "Toca una carpeta para abrirla. Mantén pulsada una carpeta para cambiar su nombre, icono, color o forma. Con 🔧 cambias tamaño, separación y marco; con 🎨, el fondo."
+        hint.textSize = 12f
+        styleText(hint)
+        hint.setPadding(dp(8), dp(16), dp(8), 0)
+        content.addView(hint)
+    }
+
+    // ---------------- Ajustes de aspecto ----------------
+    private fun showSettingsDialog() {
+        val box = LinearLayout(this)
+        box.orientation = LinearLayout.VERTICAL
+        box.setPadding(dp(20), dp(4), dp(20), dp(8))
+
+        fun addSlider(title: String, min: Int, max: Int, value: Int, fmt: (Int) -> String, onChange: (Int) -> Unit) {
+            val label = TextView(this)
+            label.text = title + ": " + fmt(value)
+            label.setPadding(0, dp(12), 0, 0)
+            box.addView(label)
+            val sb = SeekBar(this)
+            sb.max = max - min
+            sb.progress = value - min
+            sb.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                    val v = progress + min
+                    label.text = title + ": " + fmt(v)
+                    if (fromUser) {
+                        onChange(v)
+                        refresh()
+                    }
+                }
+
+                override fun onStartTrackingTouch(seekBar: SeekBar?) {}
+                override fun onStopTrackingTouch(seekBar: SeekBar?) {}
+            })
+            box.addView(sb)
+        }
+
+        addSlider("Tamaño de los iconos", 36, 140, SettingsStore.iconSize(this), { it.toString() }) {
+            SettingsStore.setIconSize(this, it)
+        }
+        addSlider("Separación horizontal", 0, 40, SettingsStore.gapH(this), { it.toString() }) {
+            SettingsStore.setGapH(this, it)
+        }
+        addSlider("Separación vertical", 0, 40, SettingsStore.gapV(this), { it.toString() }) {
+            SettingsStore.setGapV(this, it)
+        }
+        addSlider("Columnas", 0, 8, SettingsStore.cols(this), { if (it == 0) "automático" else it.toString() }) {
+            SettingsStore.setCols(this, it)
+        }
+
+        val swFrame = Switch(this)
+        swFrame.text = "Marco de color alrededor del icono"
+        swFrame.isChecked = SettingsStore.framed(this)
+        swFrame.setPadding(0, dp(16), 0, dp(4))
+        swFrame.setOnCheckedChangeListener { _, checked ->
+            SettingsStore.setFramed(this, checked)
+            refresh()
+        }
+        box.addView(swFrame)
+
+        val swCount = Switch(this)
+        swCount.text = "Mostrar cuántas fotos hay"
+        swCount.isChecked = SettingsStore.showCount(this)
+        swCount.setPadding(0, dp(12), 0, dp(4))
+        swCount.setOnCheckedChangeListener { _, checked ->
+            SettingsStore.setShowCount(this, checked)
+            refresh()
+        }
+        box.addView(swCount)
+
+        val sv = ScrollView(this)
+        sv.addView(box)
+
+        val dlg = AlertDialog.Builder(this)
+            .setTitle("Ajustes del escritorio")
+            .setView(sv)
+            .setPositiveButton("Listo", null)
+            .setNeutralButton("Restablecer", null)
+            .create()
+        dlg.show()
+
+        // El cuadro va abajo y deja ver el escritorio para ver los cambios en directo
+        val w = dlg.window
+        if (w != null) {
+            w.setGravity(Gravity.BOTTOM)
+            w.setDimAmount(0f)
+            w.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, (resources.displayMetrics.heightPixels * 0.5).toInt())
+        }
+
+        dlg.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
+            SettingsStore.reset(this)
+            dlg.dismiss()
+            refresh()
+            showSettingsDialog()
+        }
+    }
+
+    // ---------------- Crear / editar carpeta ----------------
+    private fun showFolderEditor(existing: Folder?) {
+        val core = existing != null && FolderStore.isCore(existing.id)
+        var color = existing?.color ?: palette[0]
+        var shape = existing?.shape ?: 0
+
+        val box = LinearLayout(this)
+        box.orientation = LinearLayout.VERTICAL
+        box.setPadding(dp(20), dp(10), dp(20), dp(10))
+
+        val nameEt = EditText(this)
+        nameEt.hint = "Nombre"
+        nameEt.setText(existing?.name ?: "")
+        nameEt.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+        box.addView(nameEt)
+
+        val iconEt = EditText(this)
+        iconEt.hint = "Icono (un emoji)"
+        iconEt.setText(existing?.icon ?: "📁")
+        box.addView(iconEt)
+
+        val colors = ArrayList<Int>(palette)
+        if (!colors.contains(color)) colors.add(0, color)
+        val swatches = ArrayList<TextView>()
+
+        fun refreshSwatches() {
+            for (i in colors.indices) {
+                swatches[i].text = if (colors[i] == color) "✓" else ""
+            }
+        }
+
+        val colorTitle = TextView(this)
+        colorTitle.text = "Color"
+        colorTitle.setPadding(0, dp(10), 0, dp(2))
+        box.addView(colorTitle)
+
+        for (chunk in colors.chunked(6)) {
+            val rowLl = LinearLayout(this)
+            rowLl.orientation = LinearLayout.HORIZONTAL
+            for (c in chunk) {
+                val sw = TextView(this)
+                sw.gravity = Gravity.CENTER
+                sw.textSize = 18f
+                sw.setTextColor(textColorFor(c))
+                sw.background = rounded(c, dp(8).toFloat())
+                sw.setOnClickListener {
+                    color = c
+                    refreshSwatches()
+                }
+                val lp = LinearLayout.LayoutParams(dp(40), dp(40))
+                lp.setMargins(dp(3), dp(3), dp(3), dp(3))
+                rowLl.addView(sw, lp)
+                swatches.add(sw)
+            }
+            box.addView(rowLl)
+        }
+        refreshSwatches()
+
+        val shapeTitle = TextView(this)
+        shapeTitle.text = "Forma del icono"
+        shapeTitle.setPadding(0, dp(10), 0, dp(2))
+        box.addView(shapeTitle)
+
+        val shapeViews = ArrayList<TextView>()
+        fun refreshShapes() {
+            for (i in shapeViews.indices) {
+                shapeViews[i].alpha = if (i == shape) 1f else 0.35f
+            }
+        }
+        val shapeRow = LinearLayout(this)
+        shapeRow.orientation = LinearLayout.HORIZONTAL
+        val shapeNames = arrayOf("▢ Redondeado", "○ Círculo", "■ Cuadrado")
+        for (i in shapeNames.indices) {
+            val tv = TextView(this)
+            tv.text = shapeNames[i]
+            tv.textSize = 13f
+            tv.setTextColor(Color.WHITE)
+            tv.setPadding(dp(10), dp(8), dp(10), dp(8))
+            tv.background = rounded(0xFF546E7A.toInt(), dp(10).toFloat())
+            tv.setOnClickListener {
+                shape = i
+                refreshShapes()
+            }
+            val lp = LinearLayout.LayoutParams(WRAP, WRAP)
+            lp.setMargins(0, dp(2), dp(6), dp(2))
+            shapeRow.addView(tv, lp)
+            shapeViews.add(tv)
+        }
+        refreshShapes()
+        box.addView(shapeRow)
+
+        val sv = ScrollView(this)
+        sv.addView(box)
+
+        val builder = AlertDialog.Builder(this)
+            .setTitle(if (existing == null) "Nueva carpeta" else "Editar carpeta")
+            .setView(sv)
+            .setPositiveButton("Guardar", null)
+            .setNegativeButton("Cancelar", null)
+        if (existing != null && !core) {
+            builder.setNeutralButton("Borrar", null)
+        }
+        val dlg = builder.create()
+        dlg.show()
+
+        dlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            val name = nameEt.text.toString().trim()
+            if (name.isEmpty()) {
+                Toast.makeText(this, "Ponle un nombre", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            var icon = iconEt.text.toString().trim()
+            if (icon.isEmpty()) icon = "📁"
+            if (existing == null) {
+                FolderStore.add(this, name, icon, color, shape)
+            } else {
+                FolderStore.update(this, Folder(existing.id, name, icon, color, shape))
+            }
+            dlg.dismiss()
+            render()
+        }
+
+        if (existing != null && !core) {
+            dlg.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
+                AlertDialog.Builder(this)
+                    .setMessage("¿Borrar la carpeta \"" + existing.name + "\"? Las fotos no se borran: vuelven a su carpeta de siempre.")
+                    .setPositiveButton("Borrar") { _, _ ->
+                        FolderStore.delete(this, existing.id)
+                        dlg.dismiss()
+                        render()
+                    }
+                    .setNegativeButton("Cancelar", null)
+                    .show()
+            }
+        }
+    }
+}
