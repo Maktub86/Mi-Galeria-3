@@ -14,7 +14,10 @@ import android.os.Bundle
 import android.text.InputType
 import android.view.Gravity
 import android.util.TypedValue
+import android.view.HapticFeedbackConstants
+import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.widget.Button
 import android.widget.EditText
@@ -26,6 +29,7 @@ import android.widget.SeekBar
 import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
+import kotlin.math.abs
 
 class MainActivity : Activity() {
 
@@ -38,6 +42,18 @@ class MainActivity : Activity() {
     private lateinit var content: LinearLayout
     private var appliedBg = ""
     private var fg = Color.WHITE
+
+    private class DesktopItem(
+        val id: String,
+        val label: String,
+        val icon: String,
+        val color: Int,
+        val shape: Int,
+        val folder: Folder?
+    )
+
+    private val newId = "__new"
+    private val tileViews = LinkedHashMap<String, View>()
 
     private val palette = listOf(
         0xFF1E88E5.toInt(), 0xFF25D366.toInt(), 0xFF8E24AA.toInt(), 0xFFE53935.toInt(),
@@ -322,8 +338,7 @@ class MainActivity : Activity() {
         shape: Int,
         iconPx: Int,
         framed: Boolean,
-        onClick: () -> Unit,
-        onLong: (() -> Unit)?
+        onClick: () -> Unit
     ): View {
         val box = LinearLayout(this)
         box.orientation = LinearLayout.VERTICAL
@@ -354,20 +369,225 @@ class MainActivity : Activity() {
         box.addView(tv, lp)
 
         box.setOnClickListener { onClick() }
-        if (onLong != null) {
-            box.setOnLongClickListener {
-                onLong()
-                true
+        return box
+    }
+
+    // Mantener pulsado = coger el icono y arrastrarlo. Si se suelta sin moverlo sale un menú.
+    private fun attachDrag(v: View, item: DesktopItem, free: Boolean) {
+        var dragging = false
+        var moved = false
+        var downX = 0f
+        var downY = 0f
+        val slop = ViewConfiguration.get(this).scaledTouchSlop
+
+        v.setOnLongClickListener {
+            dragging = true
+            moved = false
+            // Deja que el icono se dibuje fuera de su fila mientras se arrastra
+            var p = v.parent
+            while (p is ViewGroup) {
+                p.clipChildren = false
+                p = p.parent
+            }
+            v.parent?.requestDisallowInterceptTouchEvent(true)
+            v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+            // Por encima de los demás (bringToFront movería el icono dentro de su fila)
+            v.elevation = dp(12).toFloat()
+            val par = v.parent
+            if (par is View) par.elevation = dp(12).toFloat()
+            v.alpha = 0.85f
+            v.scaleX = 1.08f
+            v.scaleY = 1.08f
+            true
+        }
+
+        v.setOnTouchListener { view, ev ->
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    downX = ev.rawX
+                    downY = ev.rawY
+                    dragging = false
+                    moved = false
+                    false
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (dragging) {
+                        val dx = ev.rawX - downX
+                        val dy = ev.rawY - downY
+                        if (abs(dx) > slop || abs(dy) > slop) moved = true
+                        view.translationX = dx
+                        view.translationY = dy
+                        true
+                    } else {
+                        false
+                    }
+                }
+                MotionEvent.ACTION_UP -> {
+                    if (dragging) {
+                        dragging = false
+                        val mv = moved
+                        view.post { dropTile(view, item, mv, free) }
+                        true
+                    } else {
+                        false
+                    }
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    if (dragging) {
+                        dragging = false
+                        view.post { refresh() }
+                        true
+                    } else {
+                        false
+                    }
+                }
+                else -> false
             }
         }
-        return box
+    }
+
+    private fun dropTile(view: View, item: DesktopItem, moved: Boolean, free: Boolean) {
+        if (!moved) {
+            refresh()
+            if (item.folder != null) showItemMenu(item)
+            return
+        }
+
+        if (free) {
+            // Modo libre: se guarda dónde lo has soltado
+            val d = resources.displayMetrics.density
+            val maxX = (resources.displayMetrics.widthPixels - dp(12) - view.width).coerceAtLeast(0).toFloat()
+            val nx = view.x.coerceIn(0f, maxX)
+            val ny = view.y.coerceAtLeast(0f)
+            LayoutStore.setPos(this, item.id, nx / d, ny / d)
+            refresh()
+            return
+        }
+
+        // Cuadrícula: el icono ocupa el sitio del icono más cercano
+        if (item.folder == null) {
+            refresh()
+            return
+        }
+        val loc = IntArray(2)
+        view.getLocationOnScreen(loc)
+        val cx = loc[0] + view.width / 2f
+        val cy = loc[1] + view.height / 2f
+        var best: String? = null
+        var bestD = Float.MAX_VALUE
+        for ((id, tv) in tileViews) {
+            if (id == item.id || id == newId) continue
+            val l = IntArray(2)
+            tv.getLocationOnScreen(l)
+            val ox = l[0] + tv.width / 2f
+            val oy = l[1] + tv.height / 2f
+            val dd = (ox - cx) * (ox - cx) + (oy - cy) * (oy - cy)
+            if (dd < bestD) {
+                bestD = dd
+                best = id
+            }
+        }
+        if (best != null) {
+            val ids = ArrayList<String>()
+            for (f in sortedFolders()) ids.add(f.id)
+            val from = ids.indexOf(item.id)
+            val to = ids.indexOf(best)
+            if (from >= 0 && to >= 0) {
+                ids.removeAt(from)
+                ids.add(to, item.id)
+                LayoutStore.setOrder(this, ids)
+            }
+        }
+        refresh()
+    }
+
+    private fun sortedFolders(): List<Folder> {
+        val list = FolderStore.all(this)
+        val order = LayoutStore.order(this)
+        if (order.isEmpty()) return list
+        val idx = HashMap<String, Int>()
+        for (i in order.indices) idx[order[i]] = i
+        return list.sortedBy { idx[it.id] ?: (1000 + list.indexOf(it)) }
+    }
+
+    private fun showItemMenu(item: DesktopItem) {
+        val f = item.folder ?: return
+        val options = arrayOf(
+            "✏️ Editar carpeta (nombre, icono, color, forma)",
+            "🔍 Tamaño de este icono",
+            "↩ Quitar su tamaño y su posición propios"
+        )
+        AlertDialog.Builder(this)
+            .setTitle(f.name)
+            .setItems(options) { _, which ->
+                if (which == 0) {
+                    showFolderEditor(f)
+                } else if (which == 1) {
+                    showSizeDialog(item)
+                } else {
+                    LayoutStore.clearItem(this, item.id)
+                    refresh()
+                }
+            }
+            .setNegativeButton("Cerrar", null)
+            .show()
+    }
+
+    private fun showSizeDialog(item: DesktopItem) {
+        val box = LinearLayout(this)
+        box.orientation = LinearLayout.VERTICAL
+        box.setPadding(dp(20), dp(8), dp(20), dp(8))
+
+        val cur = LayoutStore.scale(this, item.id)
+        val label = TextView(this)
+        label.text = "Tamaño de este icono: " + cur + " %"
+        box.addView(label)
+
+        val sb = SeekBar(this)
+        sb.max = 220
+        sb.progress = cur - 30
+        sb.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                val v = progress + 30
+                label.text = "Tamaño de este icono: " + v + " %"
+                if (fromUser) {
+                    LayoutStore.setScale(this@MainActivity, item.id, v)
+                    refresh()
+                }
+            }
+
+            override fun onStartTrackingTouch(seekBar: SeekBar?) {}
+            override fun onStopTrackingTouch(seekBar: SeekBar?) {}
+        })
+        box.addView(sb)
+
+        val dlg = AlertDialog.Builder(this)
+            .setTitle("Tamaño del icono")
+            .setView(box)
+            .setPositiveButton("Listo", null)
+            .setNeutralButton("Normal (100 %)", null)
+            .create()
+        dlg.show()
+
+        val w = dlg.window
+        if (w != null) {
+            w.setGravity(Gravity.BOTTOM)
+            w.setDimAmount(0f)
+        }
+
+        dlg.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
+            LayoutStore.setScale(this, item.id, 100)
+            dlg.dismiss()
+            refresh()
+        }
     }
 
     private fun render() {
         content.removeAllViews()
+        tileViews.clear()
         content.addView(headerRow())
 
-        val folders = FolderStore.all(this)
+        val folders = sortedFolders()
         val valid = folders.map { it.id }.toSet()
         val counts = HashMap<String, Int>()
         for (m in MediaRepo.items) {
@@ -376,6 +596,7 @@ class MainActivity : Activity() {
         }
 
         // Medidas según los ajustes
+        val d = resources.displayMetrics.density
         val avail = resources.displayMetrics.widthPixels - dp(12)
         val gapH = dp(SettingsStore.gapH(this))
         val gapV = dp(SettingsStore.gapV(this))
@@ -383,63 +604,133 @@ class MainActivity : Activity() {
         val framed = SettingsStore.framed(this)
         val showCount = SettingsStore.showCount(this)
         val colsSetting = SettingsStore.cols(this)
+        val free = SettingsStore.free(this)
 
-        var tileW = minOf(maxOf(wantPx, dp(56)), avail)
-        val cols: Int
-        if (colsSetting <= 0) {
-            cols = maxOf(1, (avail + gapH) / (tileW + gapH))
-        } else {
-            cols = colsSetting
-            val maxW = (avail - (cols - 1) * gapH) / cols
-            if (tileW > maxW) tileW = maxW
-        }
-        tileW = maxOf(tileW, dp(20))
-        val iconPx = minOf(wantPx, tileW)
-
-        val tiles = ArrayList<View>()
+        val items = ArrayList<DesktopItem>()
         for (f in folders) {
             val n = counts[f.id] ?: 0
             val label = if (showCount) f.name + "\n" + n else f.name
-            tiles.add(
-                tile(
-                    label, f.icon, f.color, f.shape, iconPx, framed,
-                    {
-                        val i = Intent(this, FolderActivity::class.java)
-                        i.putExtra("folder", f.id)
-                        startActivity(i)
-                    },
-                    { showFolderEditor(f) }
-                )
-            )
+            items.add(DesktopItem(f.id, label, f.icon, f.color, f.shape, f))
         }
-        tiles.add(tile("Nueva carpeta", "＋", 0x55FFFFFF, 0, iconPx, framed, { showFolderEditor(null) }, null))
+        items.add(DesktopItem(newId, "Nueva carpeta", "＋", 0x55FFFFFF, 0, null))
 
-        // Cuadrícula centrada; las filas se alinean a la izquierda
-        val grid = LinearLayout(this)
-        grid.orientation = LinearLayout.VERTICAL
-        var i = 0
-        while (i < tiles.size) {
-            val row = LinearLayout(this)
-            row.orientation = LinearLayout.HORIZONTAL
-            for (c in 0 until cols) {
-                val idx = i + c
-                if (idx < tiles.size) {
-                    val lp = LinearLayout.LayoutParams(tileW, WRAP)
-                    if (c < cols - 1) lp.rightMargin = gapH
-                    row.addView(tiles[idx], lp)
+        // Tamaño de cada icono (cada uno puede tener el suyo)
+        val tileWs = IntArray(items.size)
+        val iconPxs = IntArray(items.size)
+        var cellW = dp(20)
+        for (k in items.indices) {
+            val want = (wantPx * LayoutStore.scale(this, items[k].id) / 100f).toInt().coerceAtLeast(dp(20))
+            val tw = minOf(maxOf(want, dp(56)), avail)
+            tileWs[k] = tw
+            iconPxs[k] = minOf(want, tw)
+            if (tw > cellW) cellW = tw
+        }
+        val cols: Int
+        if (colsSetting <= 0) {
+            cols = maxOf(1, (avail + gapH) / (cellW + gapH))
+        } else {
+            cols = colsSetting
+            val maxW = (avail - (cols - 1) * gapH) / cols
+            if (cellW > maxW) cellW = maxOf(maxW, dp(20))
+            for (k in items.indices) {
+                if (tileWs[k] > cellW) tileWs[k] = cellW
+                if (iconPxs[k] > tileWs[k]) iconPxs[k] = tileWs[k]
+            }
+        }
+
+        // Altura aproximada de cada icono con su nombre
+        val estH = IntArray(items.size)
+        for (k in items.indices) {
+            val lblSp = (11f * iconPxs[k] / dp(60)).coerceIn(9f, 18f)
+            estH[k] = iconPxs[k] + dp(14) + (lblSp * d * 2.6f).toInt()
+        }
+
+        val views = ArrayList<View>()
+        for (k in items.indices) {
+            val item = items[k]
+            val folder = item.folder
+            val v = tile(item.label, item.icon, item.color, item.shape, iconPxs[k], framed) {
+                if (folder != null) {
+                    val intent = Intent(this, FolderActivity::class.java)
+                    intent.putExtra("folder", folder.id)
+                    startActivity(intent)
+                } else {
+                    showFolderEditor(null)
                 }
             }
-            val rlp = LinearLayout.LayoutParams(WRAP, WRAP)
-            if (i + cols < tiles.size) rlp.bottomMargin = gapV
-            grid.addView(row, rlp)
-            i += cols
+            attachDrag(v, item, free)
+            tileViews[item.id] = v
+            views.add(v)
         }
-        val glp = LinearLayout.LayoutParams(WRAP, WRAP)
-        glp.gravity = Gravity.CENTER_HORIZONTAL
-        content.addView(grid, glp)
+
+        if (!free) {
+            // Cuadrícula centrada; las filas se alinean a la izquierda
+            val grid = LinearLayout(this)
+            grid.orientation = LinearLayout.VERTICAL
+            var i = 0
+            while (i < views.size) {
+                val row = LinearLayout(this)
+                row.orientation = LinearLayout.HORIZONTAL
+                for (c in 0 until cols) {
+                    val idx = i + c
+                    if (idx < views.size) {
+                        val lp = LinearLayout.LayoutParams(cellW, WRAP)
+                        if (c < cols - 1) lp.rightMargin = gapH
+                        row.addView(views[idx], lp)
+                    }
+                }
+                val rlp = LinearLayout.LayoutParams(WRAP, WRAP)
+                if (i + cols < views.size) rlp.bottomMargin = gapV
+                grid.addView(row, rlp)
+                i += cols
+            }
+            val glp = LinearLayout.LayoutParams(WRAP, WRAP)
+            glp.gravity = Gravity.CENTER_HORIZONTAL
+            content.addView(grid, glp)
+        } else {
+            // Modo libre: cada icono va donde lo dejaste. Los que no has movido
+            // empiezan en el sitio que tendrían en la cuadrícula.
+            val rowCount = (items.size + cols - 1) / cols
+            val rowH = IntArray(rowCount)
+            for (k in items.indices) {
+                if (estH[k] > rowH[k / cols]) rowH[k / cols] = estH[k]
+            }
+            val gridW = cols * cellW + (cols - 1) * gapH
+            val x0 = maxOf(0, (avail - gridW) / 2)
+
+            val canvas = FrameLayout(this)
+            canvas.clipChildren = false
+            var maxBottom = 0
+            for (k in items.indices) {
+                val id = items[k].id
+                var px = 0
+                var py = 0
+                if (LayoutStore.hasPos(this, id)) {
+                    px = (LayoutStore.posX(this, id) * d).toInt()
+                    py = (LayoutStore.posY(this, id) * d).toInt()
+                } else {
+                    val col = k % cols
+                    val row = k / cols
+                    var yy = 0
+                    for (r in 0 until row) yy += rowH[r] + gapV
+                    px = x0 + col * (cellW + gapH) + (cellW - tileWs[k]) / 2
+                    py = yy
+                }
+                px = px.coerceIn(0, maxOf(0, avail - tileWs[k]))
+                if (py < 0) py = 0
+                val lp = FrameLayout.LayoutParams(tileWs[k], WRAP)
+                lp.leftMargin = px
+                lp.topMargin = py
+                canvas.addView(views[k], lp)
+                if (py + estH[k] > maxBottom) maxBottom = py + estH[k]
+            }
+            // Siempre sobra sitio por debajo para seguir arrastrando hacia abajo
+            val canvasH = maxOf(resources.displayMetrics.heightPixels - dp(160), maxBottom + dp(180))
+            content.addView(canvas, LinearLayout.LayoutParams(MATCH, canvasH))
+        }
 
         val hint = TextView(this)
-        hint.text = "Toca una carpeta para abrirla. Mantén pulsada una carpeta para cambiar su nombre, icono, color o forma. Con 🔧 cambias tamaño, separación y marco; con 🎨, el fondo."
+        hint.text = "Toca una carpeta para abrirla. Mantén pulsada una carpeta y arrástrala para moverla; si la sueltas sin moverla, sale un menú para editarla o cambiar su tamaño. Con 🔧 eliges cuadrícula o modo libre, tamaño, separación y marco; con 🎨, el fondo."
         hint.textSize = 12f
         styleText(hint)
         hint.setPadding(dp(8), dp(16), dp(8), 0)
@@ -476,6 +767,21 @@ class MainActivity : Activity() {
             box.addView(sb)
         }
 
+        val swFree = Switch(this)
+        swFree.text = "Modo libre: cada icono donde quieras"
+        swFree.isChecked = SettingsStore.free(this)
+        swFree.setPadding(0, dp(8), 0, dp(4))
+        swFree.setOnCheckedChangeListener { _, checked ->
+            SettingsStore.setFree(this, checked)
+            refresh()
+        }
+        box.addView(swFree)
+
+        val tip = TextView(this)
+        tip.text = "Apagado = cuadrícula. En los dos modos: mantén pulsado un icono y arrástralo para moverlo."
+        tip.textSize = 12f
+        box.addView(tip)
+
         addSlider("Tamaño de los iconos", 36, 140, SettingsStore.iconSize(this), { it.toString() }) {
             SettingsStore.setIconSize(this, it)
         }
@@ -508,6 +814,22 @@ class MainActivity : Activity() {
             refresh()
         }
         box.addView(swCount)
+
+        val reset = TextView(this)
+        reset.text = "↺ Recolocar todo y poner todos los tamaños iguales"
+        reset.textSize = 14f
+        reset.setTextColor(Color.WHITE)
+        reset.gravity = Gravity.CENTER
+        reset.setPadding(dp(12), dp(12), dp(12), dp(12))
+        reset.background = rounded(0xFF546E7A.toInt(), dp(12).toFloat())
+        reset.setOnClickListener {
+            LayoutStore.clearAll(this)
+            refresh()
+            Toast.makeText(this, "Iconos recolocados", Toast.LENGTH_SHORT).show()
+        }
+        val rlp = LinearLayout.LayoutParams(MATCH, WRAP)
+        rlp.topMargin = dp(16)
+        box.addView(reset, rlp)
 
         val sv = ScrollView(this)
         sv.addView(box)

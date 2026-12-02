@@ -227,6 +227,8 @@ object SettingsStore {
     fun cols(c: Context): Int = prefs(c).getInt("cols", 0)
     fun framed(c: Context): Boolean = prefs(c).getBoolean("framed", true)
     fun showCount(c: Context): Boolean = prefs(c).getBoolean("showCount", true)
+    // false = cuadrícula, true = libre (cada icono donde quieras)
+    fun free(c: Context): Boolean = prefs(c).getBoolean("free", false)
 
     fun setIconSize(c: Context, v: Int) { prefs(c).edit().putInt("iconSize", v).apply() }
     fun setGapH(c: Context, v: Int) { prefs(c).edit().putInt("gapH", v).apply() }
@@ -234,12 +236,56 @@ object SettingsStore {
     fun setCols(c: Context, v: Int) { prefs(c).edit().putInt("cols", v).apply() }
     fun setFramed(c: Context, v: Boolean) { prefs(c).edit().putBoolean("framed", v).apply() }
     fun setShowCount(c: Context, v: Boolean) { prefs(c).edit().putBoolean("showCount", v).apply() }
+    fun setFree(c: Context, v: Boolean) { prefs(c).edit().putBoolean("free", v).apply() }
 
     fun reset(c: Context) {
         prefs(c).edit()
             .remove("iconSize").remove("gapH").remove("gapV")
-            .remove("cols").remove("framed").remove("showCount")
+            .remove("cols").remove("framed").remove("showCount").remove("free")
             .apply()
+    }
+}
+
+// Orden, posición libre y tamaño propio de cada icono del escritorio
+object LayoutStore {
+    private fun prefs(c: Context) = c.getSharedPreferences("galeria_layout", Context.MODE_PRIVATE)
+
+    fun order(c: Context): List<String> {
+        val s = prefs(c).getString("order", "") ?: ""
+        return if (s.isEmpty()) emptyList() else s.split(",")
+    }
+
+    fun setOrder(c: Context, ids: List<String>) {
+        prefs(c).edit().putString("order", ids.joinToString(",")).apply()
+    }
+
+    // Tamaño de un icono en porcentaje (100 = tamaño normal)
+    fun scale(c: Context, id: String): Int = prefs(c).getInt("ls_" + id, 100)
+
+    fun setScale(c: Context, id: String, v: Int) {
+        prefs(c).edit().putInt("ls_" + id, v).apply()
+    }
+
+    fun hasPos(c: Context, id: String): Boolean {
+        val p = prefs(c)
+        return p.contains("lx_" + id) && p.contains("ly_" + id)
+    }
+
+    // Posición en dp dentro del escritorio libre
+    fun posX(c: Context, id: String): Float = prefs(c).getFloat("lx_" + id, 0f)
+
+    fun posY(c: Context, id: String): Float = prefs(c).getFloat("ly_" + id, 0f)
+
+    fun setPos(c: Context, id: String, x: Float, y: Float) {
+        prefs(c).edit().putFloat("lx_" + id, x).putFloat("ly_" + id, y).apply()
+    }
+
+    fun clearItem(c: Context, id: String) {
+        prefs(c).edit().remove("ls_" + id).remove("lx_" + id).remove("ly_" + id).apply()
+    }
+
+    fun clearAll(c: Context) {
+        prefs(c).edit().clear().apply()
     }
 }
 
