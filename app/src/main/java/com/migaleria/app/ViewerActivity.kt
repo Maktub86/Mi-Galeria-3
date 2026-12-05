@@ -22,7 +22,7 @@ import java.util.concurrent.Executors
 
 private class PageHolder(
     val frame: FrameLayout,
-    val img: ImageView,
+    val img: ZoomImageView,
     val play: TextView
 ) : RecyclerView.ViewHolder(frame)
 
@@ -95,10 +95,20 @@ class ViewerActivity : Activity() {
         pager.registerOnPageChangeCallback(object : ViewPager2.OnPageChangeCallback() {
             override fun onPageSelected(position: Int) {
                 updateTitle()
+                resetZoomOfOtherPages()
             }
         })
         pager.setCurrentItem(start.coerceIn(0, items.size - 1), false)
         updateTitle()
+    }
+
+    // Al pasar de foto, las demás vuelven a su tamaño normal
+    private fun resetZoomOfOtherPages() {
+        val rv = pager.getChildAt(0) as? RecyclerView ?: return
+        for (i in 0 until rv.childCount) {
+            val h = rv.getChildViewHolder(rv.getChildAt(i)) as? PageHolder ?: continue
+            if (h.bindingAdapterPosition != pager.currentItem) h.img.resetZoom()
+        }
     }
 
     private fun barBtn(text: String, onClick: () -> Unit): TextView {
@@ -188,8 +198,7 @@ class ViewerActivity : Activity() {
             val frame = FrameLayout(c)
             frame.layoutParams = ViewGroup.LayoutParams(MATCH, MATCH)
 
-            val img = ImageView(c)
-            img.scaleType = ImageView.ScaleType.FIT_CENTER
+            val img = ZoomImageView(c)
             frame.addView(img, FrameLayout.LayoutParams(MATCH, MATCH))
 
             val play = TextView(c)
@@ -208,6 +217,9 @@ class ViewerActivity : Activity() {
             val item = items[position]
             h.img.tag = item.key
             h.img.setImageDrawable(null)
+            // Las fotos se amplían con los dedos; los vídeos no (al tocarlos se reproducen)
+            h.img.zoomEnabled = !item.isVideo
+            h.img.onTap = { if (item.isVideo) playVideo(item) else toggleBars() }
             h.play.visibility = if (item.isVideo) View.VISIBLE else View.GONE
 
             val app = applicationContext
@@ -224,10 +236,6 @@ class ViewerActivity : Activity() {
                 handler.post {
                     if (bmp != null && h.img.tag == item.key) h.img.setImageBitmap(bmp)
                 }
-            }
-
-            h.frame.setOnClickListener {
-                if (item.isVideo) playVideo(item) else toggleBars()
             }
         }
     }
