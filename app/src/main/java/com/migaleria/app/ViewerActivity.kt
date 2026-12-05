@@ -155,22 +155,20 @@ class ViewerActivity : Activity() {
 
     private fun moveCurrent() {
         val item = current() ?: return
-        val folders = FolderStore.all(this).filter { it.id != folderId }
+        val folders = FolderStore.mediaFolders(this).filter { it.id != folderId }
         val names = folders.map { IconPacks.textPrefix(it.icon) + it.name }.toTypedArray()
         AlertDialog.Builder(this)
             .setTitle("Mover a…")
             .setItems(names) { _, which ->
-                FolderStore.assign(this, listOf(item.key), folders[which].id)
-                afterChange()
+                FolderOps.moveTo(this, listOf(item), folders[which].id) { afterChange() }
             }
             .show()
     }
 
     private fun trashCurrent() {
         val item = current() ?: return
-        FolderStore.assign(this, listOf(item.key), FolderStore.PAPELERA)
+        FolderOps.moveTo(this, listOf(item), FolderStore.PAPELERA) { afterChange() }
         Toast.makeText(this, "Movido a la papelera", Toast.LENGTH_SHORT).show()
-        afterChange()
     }
 
     private fun openWith() {

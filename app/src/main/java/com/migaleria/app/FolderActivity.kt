@@ -131,23 +131,23 @@ class FolderActivity : Activity() {
     }
 
     private fun moveSelected() {
-        val folders = FolderStore.all(this).filter { it.id != folderId }
+        val folders = FolderStore.mediaFolders(this).filter { it.id != folderId }
         val names = folders.map { IconPacks.textPrefix(it.icon) + it.name }.toTypedArray()
         AlertDialog.Builder(this)
             .setTitle("Mover " + selected.size + " a…")
             .setItems(names) { _, which ->
-                FolderStore.assign(this, selected.toList(), folders[which].id)
+                val chosen = items.filter { selected.contains(it.key) }
                 selected.clear()
-                reload()
+                FolderOps.moveTo(this, chosen, folders[which].id) { reload() }
             }
             .show()
     }
 
     private fun trashSelected() {
-        FolderStore.assign(this, selected.toList(), FolderStore.PAPELERA)
-        Toast.makeText(this, "Movido a la papelera", Toast.LENGTH_SHORT).show()
+        val chosen = items.filter { selected.contains(it.key) }
         selected.clear()
-        reload()
+        FolderOps.moveTo(this, chosen, FolderStore.PAPELERA) { reload() }
+        Toast.makeText(this, "Movido a la papelera", Toast.LENGTH_SHORT).show()
     }
 
     // Borra de verdad lo que hay en la papelera (Android pide confirmación)

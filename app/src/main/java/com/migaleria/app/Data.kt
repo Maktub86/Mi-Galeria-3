@@ -32,6 +32,7 @@ object FolderStore {
     const val TRABAJO = "trabajo"
     const val IMPORTANTE = "importante"
     const val PAPELERA = "papelera"
+    const val COMICS = "comics"
 
     private const val KEY_FOLDERS = "folders"
     private const val KEY_ASSIGN = "assign"
@@ -41,7 +42,10 @@ object FolderStore {
     private fun prefs(c: Context) = c.getSharedPreferences("galeria", Context.MODE_PRIVATE)
 
     // Carpetas que no se pueden borrar
-    fun isCore(id: String): Boolean = id == CAMARA || id == PAPELERA
+    fun isCore(id: String): Boolean = id == CAMARA || id == PAPELERA || id == COMICS
+
+    // Carpetas donde puede haber fotos y vídeos (todas menos Cómics)
+    fun mediaFolders(c: Context): List<Folder> = all(c).filter { it.id != COMICS }
 
     private fun defaults(): List<Folder> = listOf(
         Folder(CAMARA, "Cámara", "📷", 0xFF1E88E5.toInt(), 0),
@@ -49,6 +53,7 @@ object FolderStore {
         Folder(PELICULAS, "Películas", "🎬", 0xFF8E24AA.toInt(), 0),
         Folder(TRABAJO, "Trabajo", "💼", 0xFF6D4C41.toInt(), 0),
         Folder(IMPORTANTE, "Importante", "⭐", 0xFFFBC02D.toInt(), 0),
+        Folder(COMICS, "Cómics", "📚", 0xFFE53935.toInt(), 0),
         Folder(PAPELERA, "Papelera", "🗑", 0xFF757575.toInt(), 0)
     )
 
@@ -77,6 +82,13 @@ object FolderStore {
         } catch (e: Exception) {
             return defaults()
         }
+        // Quien ya tenía la app: se añade la carpeta Cómics una vez
+        if (list.none { it.id == COMICS } && !prefs(c).getBoolean("comicsAdded", false)) {
+            val idx = list.indexOfFirst { it.id == PAPELERA }.let { if (it < 0) list.size else it }
+            list.add(idx, Folder(COMICS, "Cómics", "📚", 0xFFE53935.toInt(), 0))
+            saveFolders(c, list)
+        }
+        if (!prefs(c).getBoolean("comicsAdded", false)) prefs(c).edit().putBoolean("comicsAdded", true).apply()
         return list
     }
 
@@ -94,10 +106,12 @@ object FolderStore {
         prefs(c).edit().putString(KEY_FOLDERS, arr.toString()).apply()
     }
 
-    fun add(c: Context, name: String, icon: String, color: Int, shape: Int) {
+    fun add(c: Context, name: String, icon: String, color: Int, shape: Int): Folder {
         val list = all(c).toMutableList()
-        list.add(Folder("f" + System.currentTimeMillis(), name, icon, color, shape))
+        val f = Folder("f" + System.currentTimeMillis(), name, icon, color, shape)
+        list.add(f)
         saveFolders(c, list)
+        return f
     }
 
     fun update(c: Context, folder: Folder) {
@@ -144,6 +158,10 @@ object FolderStore {
         saveAssign(c, map)
     }
 
+    // Fotos que están en una carpeta solo "dentro de la app" (sin mover el archivo), menos la papelera
+    fun pendingAssignments(c: Context): Map<String, String> =
+        assignments(c).filter { it.value != PAPELERA }
+
     fun removeAssignments(c: Context, keys: Collection<String>) {
         val map = assignments(c)
         for (k in keys) {
@@ -160,9 +178,29 @@ object FolderStore {
         return CAMARA
     }
 
+    // Ruta en el móvil (dentro de DCIM) -> carpeta. Se recalcula solo si cambian las carpetas
+    private var dirCacheRaw: String? = null
+    private var dirCache: Map<String, String> = emptyMap()
+
+    private fun dirMap(c: Context): Map<String, String> {
+        val raw = prefs(c).getString(KEY_FOLDERS, null)
+        if (raw != dirCacheRaw) {
+            val m = HashMap<String, String>()
+            for (f in all(c)) {
+                val d = Storage.dirOf(f) ?: continue
+                if (f.id != CAMARA) m[d.lowercase()] = f.id
+            }
+            dirCache = m
+            dirCacheRaw = raw
+        }
+        return dirCache
+    }
+
     fun folderIdOf(c: Context, item: MediaItem, validIds: Set<String>): String {
         val a = assignments(c)[item.key]
         if (a != null && validIds.contains(a)) return a
+        val byDir = dirMap(c)[item.relPath.lowercase()]
+        if (byDir != null && validIds.contains(byDir)) return byDir
         val d = defaultFolder(item)
         return if (validIds.contains(d)) d else CAMARA
     }
@@ -310,6 +348,12 @@ object MediaRepo {
             items = list
             handler.post { done() }
         }
+    }
+
+    // Tras mover archivos: cambia los datos de esas fotos sin volver a leer todo
+    fun replace(updated: Map<String, MediaItem>) {
+        if (updated.isEmpty()) return
+        items = items.map { updated[it.key] ?: it }
     }
 
     private fun query(c: Context): List<MediaItem> {

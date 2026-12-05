@@ -91,9 +91,30 @@ class MainActivity : Activity() {
         applyBackground()
         if (hasPermission()) {
             render()
-            MediaRepo.loadAsync(this) { render() }
+            loadAll()
         } else {
             renderNoPermission()
+        }
+    }
+
+    // Lee fotos y cómics; con acceso a los archivos, pone al día las carpetas de DCIM
+    private fun loadAll() {
+        MediaRepo.loadAsync(this) {
+            render()
+            FolderOps.syncAll(this) { render() }
+        }
+        if (Storage.hasAllFiles()) {
+            ComicRepo.loadAsync(this) { render() }
+        } else {
+            val p = getSharedPreferences("galeria", MODE_PRIVATE)
+            if (!p.getBoolean("askedAllFiles", false)) {
+                p.edit().putBoolean("askedAllFiles", true).apply()
+                Storage.askAllFiles(
+                    this,
+                    "Para que tus carpetas sean carpetas de verdad dentro de DCIM (y se vean igual en el ordenador) " +
+                        "y para poder leer tus cómics, Mi Galería necesita acceso a los archivos del móvil."
+                )
+            }
         }
     }
 
@@ -118,7 +139,7 @@ class MainActivity : Activity() {
         if (requestCode == reqPerm) {
             if (hasPermission()) {
                 render()
-                MediaRepo.loadAsync(this) { render() }
+                loadAll()
             } else {
                 Toast.makeText(this, "Sin permiso no puedo mostrar tus fotos", Toast.LENGTH_LONG).show()
             }
@@ -622,7 +643,7 @@ class MainActivity : Activity() {
 
         val items = ArrayList<DesktopItem>()
         for (f in folders) {
-            val n = counts[f.id] ?: 0
+            val n = if (f.id == FolderStore.COMICS) ComicRepo.items.size else (counts[f.id] ?: 0)
             val label = if (showCount) f.name + "\n" + n else f.name
             items.add(DesktopItem(f.id, label, f.icon, f.color, f.shape, f))
         }
@@ -688,7 +709,9 @@ class MainActivity : Activity() {
             val item = items[k]
             val folder = item.folder
             val v = tile(item.label, item.icon, item.color, item.shape, iconPxs[k], framed) {
-                if (folder != null) {
+                if (folder != null && folder.id == FolderStore.COMICS) {
+                    startActivity(Intent(this, ComicLibraryActivity::class.java))
+                } else if (folder != null) {
                     val intent = Intent(this, FolderActivity::class.java)
                     intent.putExtra("folder", folder.id)
                     startActivity(intent)
@@ -819,12 +842,9 @@ class MainActivity : Activity() {
         }
         AlertDialog.Builder(this)
             .setTitle("Borrar carpeta" + (if (folders.size == 1) "" else "s"))
-            .setMessage(msg + "\n\nLas fotos no se borran: vuelven a su carpeta de siempre.")
+            .setMessage(msg + "\n\nLas fotos no se borran: pasan a Cámara.")
             .setPositiveButton("Sí, borrar") { _, _ ->
-                for (f in folders) {
-                    FolderStore.delete(this, f.id)
-                    LayoutStore.clearItem(this, f.id)
-                }
+                FolderOps.deleteFolders(this, folders) { refresh() }
                 refresh()
             }
             .setNegativeButton("Cancelar", null)
@@ -1183,9 +1203,12 @@ class MainActivity : Activity() {
             var finalIcon = icon.trim()
             if (finalIcon.isEmpty()) finalIcon = "📁"
             if (existing == null) {
-                FolderStore.add(this, name, finalIcon, color, shape)
+                val f = FolderStore.add(this, name, finalIcon, color, shape)
+                FolderOps.createFolder(this, f)
             } else {
-                FolderStore.update(this, Folder(existing.id, name, finalIcon, color, shape))
+                val updated = Folder(existing.id, name, finalIcon, color, shape)
+                FolderStore.update(this, updated)
+                if (existing.name != name) FolderOps.renameFolder(this, existing, updated) { render() }
             }
             dlg.dismiss()
             render()
@@ -1194,9 +1217,9 @@ class MainActivity : Activity() {
         if (existing != null && !core) {
             dlg.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
                 AlertDialog.Builder(this)
-                    .setMessage("¿Borrar la carpeta \"" + existing.name + "\"? Las fotos no se borran: vuelven a su carpeta de siempre.")
+                    .setMessage("¿Borrar la carpeta \"" + existing.name + "\"? Las fotos no se borran: pasan a Cámara.")
                     .setPositiveButton("Borrar") { _, _ ->
-                        FolderStore.delete(this, existing.id)
+                        FolderOps.deleteFolders(this, listOf(existing)) { render() }
                         dlg.dismiss()
                         render()
                     }

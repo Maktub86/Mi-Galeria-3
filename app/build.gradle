@@ -11,8 +11,8 @@ android {
         applicationId "com.migaleria.app"
         minSdk 30
         targetSdk 34
-        versionCode 3
-        versionName "1.2"
+        versionCode 4
+        versionName "1.3"
     }
 
     signingConfigs {
@@ -35,6 +35,12 @@ android {
         targetCompatibility JavaVersion.VERSION_17
     }
 
+    packaging {
+        resources {
+            excludes += ['META-INF/versions/9/module-info.class', 'META-INF/DEPENDENCIES', 'META-INF/LICENSE*', 'META-INF/NOTICE*']
+        }
+    }
+
     kotlinOptions {
         jvmTarget = '17'
     }
@@ -43,4 +49,6 @@ android {
 dependencies {
     implementation 'androidx.recyclerview:recyclerview:1.3.2'
     implementation 'androidx.viewpager2:viewpager2:1.0.0'
+    // Para abrir los cómics .cbr (RAR)
+    implementation 'com.github.junrar:junrar:7.5.5'
 }

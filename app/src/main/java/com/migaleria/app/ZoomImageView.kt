@@ -15,6 +15,8 @@ class ZoomImageView(c: Context) : ImageView(c) {
 
     var zoomEnabled = true
     var onTap: (() -> Unit)? = null
+    // Igual que onTap pero diciendo dónde se tocó (para pasar página tocando los bordes)
+    var onTapAt: ((Float) -> Unit)? = null
 
     private val maxZoom = 5f
     private val doubleTapZoom = 2.5f
@@ -41,6 +43,7 @@ class ZoomImageView(c: Context) : ImageView(c) {
 
         override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
             onTap?.invoke()
+            onTapAt?.invoke(e.x)
             return true
         }
 
