@@ -320,7 +320,7 @@ class MainActivity : Activity() {
         val buttons = LinearLayout(this)
         buttons.orientation = LinearLayout.HORIZONTAL
         buttons.gravity = Gravity.CENTER_VERTICAL
-        buttons.addView(headerButton("⚙️") { showSettingsDialog() })
+        buttons.addView(headerButton("⚙️") { showSettingsMenu() })
         val lp = FrameLayout.LayoutParams(WRAP, dp(44))
         lp.gravity = Gravity.END or Gravity.CENTER_VERTICAL
         row.addView(buttons, lp)
@@ -519,21 +519,23 @@ class MainActivity : Activity() {
 
     private fun showItemMenu(item: DesktopItem) {
         val f = item.folder ?: return
-        val options = arrayOf(
-            "✏️ Editar carpeta (nombre, icono, color, forma)",
-            "🔍 Tamaño de este icono",
-            "↩ Quitar su tamaño y su posición propios"
-        )
+        val canDelete = !FolderStore.isCore(f.id)
+        val options = ArrayList<String>()
+        options.add("✏️  Editar carpeta")
+        options.add("🔍  Tamaño")
+        options.add("↩  Por defecto")
+        if (canDelete) options.add("🗑  Borrar carpeta")
         AlertDialog.Builder(this)
             .setTitle(f.name)
-            .setItems(options) { _, which ->
-                if (which == 0) {
-                    showFolderEditor(f)
-                } else if (which == 1) {
-                    showSizeDialog(item)
-                } else {
-                    LayoutStore.clearItem(this, item.id)
-                    refresh()
+            .setItems(options.toTypedArray()) { _, which ->
+                when (which) {
+                    0 -> showFolderEditor(f)
+                    1 -> showSizeDialog(item)
+                    2 -> {
+                        LayoutStore.clearItem(this, item.id)
+                        refresh()
+                    }
+                    else -> confirmDelete(listOf(f))
                 }
             }
             .setNegativeButton("Cerrar", null)
@@ -763,54 +765,67 @@ class MainActivity : Activity() {
     }
 
     // ---------------- Ajustes de aspecto ----------------
-    private fun sectionTitle(text: String): TextView {
-        val t = TextView(this)
-        t.text = text
-        t.textSize = 17f
-        t.setTypeface(t.typeface, Typeface.BOLD)
-        t.setPadding(0, dp(20), 0, dp(2))
-        return t
+    // Menú del botón ⚙️: solo las 4 opciones; cada una abre lo suyo
+    private fun showSettingsMenu() {
+        val options = arrayOf(
+            "🖥  Ajustes del escritorio",
+            "🎨  Fondo de escritorio",
+            "📁  Crear carpeta",
+            "🗑  Borrar carpeta"
+        )
+        AlertDialog.Builder(this)
+            .setTitle("Ajustes")
+            .setItems(options) { _, which ->
+                when (which) {
+                    0 -> showSettingsDialog()
+                    1 -> showBackgroundDialog()
+                    2 -> showFolderEditor(null)
+                    else -> showDeleteFoldersDialog()
+                }
+            }
+            .setNegativeButton("Cerrar", null)
+            .show()
     }
 
-    private fun menuButton(text: String, color: Int, onClick: () -> Unit): TextView {
-        val b = TextView(this)
-        b.text = text
-        b.textSize = 16f
-        b.setTextColor(Color.WHITE)
-        b.gravity = Gravity.CENTER_VERTICAL
-        b.setPadding(dp(16), dp(14), dp(16), dp(14))
-        b.background = rounded(color, dp(12).toFloat())
-        b.setOnClickListener { onClick() }
-        return b
-    }
-
-    private fun menuLp(): LinearLayout.LayoutParams {
-        val lp = LinearLayout.LayoutParams(MATCH, WRAP)
-        lp.topMargin = dp(8)
-        return lp
-    }
-
-    // Elegir qué carpeta borrar (Cámara y Papelera no se pueden borrar)
-    private fun showDeleteFolderDialog() {
+    // Borrar varias carpetas a la vez (Cámara y Papelera no se pueden borrar)
+    private fun showDeleteFoldersDialog() {
         val list = sortedFolders().filter { !FolderStore.isCore(it.id) }
         if (list.isEmpty()) {
             Toast.makeText(this, "No hay carpetas que se puedan borrar", Toast.LENGTH_SHORT).show()
             return
         }
         val names = list.map { IconPacks.textPrefix(it.icon) + it.name }.toTypedArray()
+        val checked = BooleanArray(list.size)
         AlertDialog.Builder(this)
-            .setTitle("¿Qué carpeta quieres borrar?")
-            .setItems(names) { _, which ->
-                val f = list[which]
-                AlertDialog.Builder(this)
-                    .setMessage("¿Borrar la carpeta \"" + f.name + "\"? Las fotos no se borran: vuelven a su carpeta de siempre.")
-                    .setPositiveButton("Borrar") { _, _ ->
-                        FolderStore.delete(this, f.id)
-                        LayoutStore.clearItem(this, f.id)
-                        refresh()
-                    }
-                    .setNegativeButton("Cancelar", null)
-                    .show()
+            .setTitle("Elige las carpetas que quieres borrar")
+            .setMultiChoiceItems(names, checked) { _, which, isChecked -> checked[which] = isChecked }
+            .setPositiveButton("Borrar") { _, _ ->
+                val chosen = list.filterIndexed { i, _ -> checked[i] }
+                if (chosen.isEmpty()) {
+                    Toast.makeText(this, "No has elegido ninguna carpeta", Toast.LENGTH_SHORT).show()
+                } else {
+                    confirmDelete(chosen)
+                }
+            }
+            .setNegativeButton("Cancelar", null)
+            .show()
+    }
+
+    private fun confirmDelete(folders: List<Folder>) {
+        val msg = if (folders.size == 1) {
+            "¿Seguro que quieres borrar la carpeta \"" + folders[0].name + "\"?"
+        } else {
+            "¿Seguro que quieres borrar estas " + folders.size + " carpetas?\n\n" + folders.joinToString("\n") { "• " + it.name }
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Borrar carpeta" + (if (folders.size == 1) "" else "s"))
+            .setMessage(msg + "\n\nLas fotos no se borran: vuelven a su carpeta de siempre.")
+            .setPositiveButton("Sí, borrar") { _, _ ->
+                for (f in folders) {
+                    FolderStore.delete(this, f.id)
+                    LayoutStore.clearItem(this, f.id)
+                }
+                refresh()
             }
             .setNegativeButton("Cancelar", null)
             .show()
@@ -845,8 +860,6 @@ class MainActivity : Activity() {
             box.addView(sb)
         }
 
-        box.addView(sectionTitle("Ajustes del escritorio"))
-
         // Modo: dos botones grandes, el elegido resaltado
         val modeRow = LinearLayout(this)
         modeRow.orientation = LinearLayout.HORIZONTAL
@@ -880,7 +893,7 @@ class MainActivity : Activity() {
         }
         paintModes()
         val mlp = LinearLayout.LayoutParams(MATCH, WRAP)
-        mlp.topMargin = dp(8)
+        mlp.topMargin = dp(12)
         box.addView(modeRow, mlp)
 
         addSlider("Tamaño de los iconos", 36, 140, SettingsStore.iconSize(this), { it.toString() }) {
@@ -932,36 +945,15 @@ class MainActivity : Activity() {
         rlp.topMargin = dp(16)
         box.addView(reset, rlp)
 
-        val holder = arrayOfNulls<AlertDialog>(1)
-
-        // Personalizar escritorio (antes: fondo de escritorio)
-        box.addView(sectionTitle("Personalizar escritorio"))
-        box.addView(menuButton("🎨  Fondo del escritorio", 0xFF8E24AA.toInt()) {
-            holder[0]?.dismiss()
-            showBackgroundDialog()
-        }, menuLp())
-
-        // Carpetas
-        box.addView(sectionTitle("Carpetas"))
-        box.addView(menuButton("📁＋  Crear carpeta", 0xFF1E88E5.toInt()) {
-            holder[0]?.dismiss()
-            showFolderEditor(null)
-        }, menuLp())
-        box.addView(menuButton("🗑  Borrar carpeta", 0xFFE53935.toInt()) {
-            holder[0]?.dismiss()
-            showDeleteFolderDialog()
-        }, menuLp())
-
         val sv = ScrollView(this)
         sv.addView(box)
 
         val dlg = AlertDialog.Builder(this)
-            .setTitle("Ajustes")
+            .setTitle("Ajustes del escritorio")
             .setView(sv)
             .setPositiveButton("Listo", null)
             .setNeutralButton("Restablecer", null)
             .create()
-        holder[0] = dlg
         dlg.show()
 
         // El cuadro va abajo y deja ver el escritorio para ver los cambios en directo
@@ -969,7 +961,7 @@ class MainActivity : Activity() {
         if (w != null) {
             w.setGravity(Gravity.BOTTOM)
             w.setDimAmount(0f)
-            w.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, (resources.displayMetrics.heightPixels * 0.6).toInt())
+            w.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, (resources.displayMetrics.heightPixels * 0.5).toInt())
         }
 
         dlg.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
