@@ -320,14 +320,7 @@ class MainActivity : Activity() {
         val buttons = LinearLayout(this)
         buttons.orientation = LinearLayout.HORIZONTAL
         buttons.gravity = Gravity.CENTER_VERTICAL
-        // Nueva carpeta va aquí arriba, fuera de los iconos del escritorio
-        buttons.addView(headerButton("📁＋") { showFolderEditor(null) })
-        val lpBg = LinearLayout.LayoutParams(WRAP, WRAP)
-        lpBg.leftMargin = dp(6)
-        buttons.addView(headerButton("🎨") { showBackgroundDialog() }, lpBg)
-        val lpWrench = LinearLayout.LayoutParams(WRAP, WRAP)
-        lpWrench.leftMargin = dp(6)
-        buttons.addView(headerButton("🔧") { showSettingsDialog() }, lpWrench)
+        buttons.addView(headerButton("⚙️") { showSettingsDialog() })
         val lp = FrameLayout.LayoutParams(WRAP, dp(44))
         lp.gravity = Gravity.END or Gravity.CENTER_VERTICAL
         row.addView(buttons, lp)
@@ -767,15 +760,62 @@ class MainActivity : Activity() {
             content.addView(canvas, LinearLayout.LayoutParams(MATCH, canvasH))
         }
 
-        val hint = TextView(this)
-        hint.text = "Toca una carpeta para abrirla. Mantén pulsada una carpeta y arrástrala para moverla; si la sueltas sin moverla, sale un menú para editarla o cambiar el tamaño solo de ese icono. Con 📁＋ creas una carpeta nueva; con 🔧 eliges cuadrícula o modo libre, tamaño, separación y marco; con 🎨, el fondo."
-        hint.textSize = 12f
-        styleText(hint)
-        hint.setPadding(dp(8), dp(16), dp(8), 0)
-        content.addView(hint)
     }
 
     // ---------------- Ajustes de aspecto ----------------
+    private fun sectionTitle(text: String): TextView {
+        val t = TextView(this)
+        t.text = text
+        t.textSize = 17f
+        t.setTypeface(t.typeface, Typeface.BOLD)
+        t.setPadding(0, dp(20), 0, dp(2))
+        return t
+    }
+
+    private fun menuButton(text: String, color: Int, onClick: () -> Unit): TextView {
+        val b = TextView(this)
+        b.text = text
+        b.textSize = 16f
+        b.setTextColor(Color.WHITE)
+        b.gravity = Gravity.CENTER_VERTICAL
+        b.setPadding(dp(16), dp(14), dp(16), dp(14))
+        b.background = rounded(color, dp(12).toFloat())
+        b.setOnClickListener { onClick() }
+        return b
+    }
+
+    private fun menuLp(): LinearLayout.LayoutParams {
+        val lp = LinearLayout.LayoutParams(MATCH, WRAP)
+        lp.topMargin = dp(8)
+        return lp
+    }
+
+    // Elegir qué carpeta borrar (Cámara y Papelera no se pueden borrar)
+    private fun showDeleteFolderDialog() {
+        val list = sortedFolders().filter { !FolderStore.isCore(it.id) }
+        if (list.isEmpty()) {
+            Toast.makeText(this, "No hay carpetas que se puedan borrar", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val names = list.map { IconPacks.textPrefix(it.icon) + it.name }.toTypedArray()
+        AlertDialog.Builder(this)
+            .setTitle("¿Qué carpeta quieres borrar?")
+            .setItems(names) { _, which ->
+                val f = list[which]
+                AlertDialog.Builder(this)
+                    .setMessage("¿Borrar la carpeta \"" + f.name + "\"? Las fotos no se borran: vuelven a su carpeta de siempre.")
+                    .setPositiveButton("Borrar") { _, _ ->
+                        FolderStore.delete(this, f.id)
+                        LayoutStore.clearItem(this, f.id)
+                        refresh()
+                    }
+                    .setNegativeButton("Cancelar", null)
+                    .show()
+            }
+            .setNegativeButton("Cancelar", null)
+            .show()
+    }
+
     private fun showSettingsDialog() {
         val box = LinearLayout(this)
         box.orientation = LinearLayout.VERTICAL
@@ -805,20 +845,43 @@ class MainActivity : Activity() {
             box.addView(sb)
         }
 
-        val swFree = Switch(this)
-        swFree.text = "Modo libre: cada icono donde quieras"
-        swFree.isChecked = SettingsStore.free(this)
-        swFree.setPadding(0, dp(8), 0, dp(4))
-        swFree.setOnCheckedChangeListener { _, checked ->
-            SettingsStore.setFree(this, checked)
-            refresh()
-        }
-        box.addView(swFree)
+        box.addView(sectionTitle("Ajustes del escritorio"))
 
-        val tip = TextView(this)
-        tip.text = "Apagado = cuadrícula. En los dos modos: mantén pulsado un icono y arrástralo para moverlo."
-        tip.textSize = 12f
-        box.addView(tip)
+        // Modo: dos botones grandes, el elegido resaltado
+        val modeRow = LinearLayout(this)
+        modeRow.orientation = LinearLayout.HORIZONTAL
+        val modeBtns = ArrayList<TextView>()
+        fun paintModes() {
+            val free = SettingsStore.free(this)
+            for (i in modeBtns.indices) {
+                val on = (i == 1) == free
+                modeBtns[i].background = rounded(if (on) 0xFF1E88E5.toInt() else 0xFF546E7A.toInt(), dp(14).toFloat())
+                modeBtns[i].alpha = if (on) 1f else 0.6f
+            }
+        }
+        val modeNames = arrayOf("▦  Cuadrícula", "✥  Modo libre")
+        for (i in modeNames.indices) {
+            val b = TextView(this)
+            b.text = modeNames[i]
+            b.textSize = 18f
+            b.setTypeface(b.typeface, Typeface.BOLD)
+            b.setTextColor(Color.WHITE)
+            b.gravity = Gravity.CENTER
+            b.setPadding(dp(8), dp(16), dp(8), dp(16))
+            b.setOnClickListener {
+                SettingsStore.setFree(this, i == 1)
+                paintModes()
+                refresh()
+            }
+            val lp = LinearLayout.LayoutParams(0, WRAP, 1f)
+            if (i == 0) lp.rightMargin = dp(8)
+            modeRow.addView(b, lp)
+            modeBtns.add(b)
+        }
+        paintModes()
+        val mlp = LinearLayout.LayoutParams(MATCH, WRAP)
+        mlp.topMargin = dp(8)
+        box.addView(modeRow, mlp)
 
         addSlider("Tamaño de los iconos", 36, 140, SettingsStore.iconSize(this), { it.toString() }) {
             SettingsStore.setIconSize(this, it)
@@ -869,15 +932,36 @@ class MainActivity : Activity() {
         rlp.topMargin = dp(16)
         box.addView(reset, rlp)
 
+        val holder = arrayOfNulls<AlertDialog>(1)
+
+        // Personalizar escritorio (antes: fondo de escritorio)
+        box.addView(sectionTitle("Personalizar escritorio"))
+        box.addView(menuButton("🎨  Fondo del escritorio", 0xFF8E24AA.toInt()) {
+            holder[0]?.dismiss()
+            showBackgroundDialog()
+        }, menuLp())
+
+        // Carpetas
+        box.addView(sectionTitle("Carpetas"))
+        box.addView(menuButton("📁＋  Crear carpeta", 0xFF1E88E5.toInt()) {
+            holder[0]?.dismiss()
+            showFolderEditor(null)
+        }, menuLp())
+        box.addView(menuButton("🗑  Borrar carpeta", 0xFFE53935.toInt()) {
+            holder[0]?.dismiss()
+            showDeleteFolderDialog()
+        }, menuLp())
+
         val sv = ScrollView(this)
         sv.addView(box)
 
         val dlg = AlertDialog.Builder(this)
-            .setTitle("Ajustes del escritorio")
+            .setTitle("Ajustes")
             .setView(sv)
             .setPositiveButton("Listo", null)
             .setNeutralButton("Restablecer", null)
             .create()
+        holder[0] = dlg
         dlg.show()
 
         // El cuadro va abajo y deja ver el escritorio para ver los cambios en directo
@@ -885,7 +969,7 @@ class MainActivity : Activity() {
         if (w != null) {
             w.setGravity(Gravity.BOTTOM)
             w.setDimAmount(0f)
-            w.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, (resources.displayMetrics.heightPixels * 0.5).toInt())
+            w.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, (resources.displayMetrics.heightPixels * 0.6).toInt())
         }
 
         dlg.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
