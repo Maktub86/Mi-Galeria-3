@@ -112,7 +112,7 @@ class FolderActivity : Activity() {
         val folder = FolderStore.all(this).firstOrNull { it.id == folderId }
         actions.removeAllViews()
         if (selected.isEmpty()) {
-            titleTv.text = (folder?.icon ?: "") + " " + (folder?.name ?: "") + " (" + items.size + ")"
+            titleTv.text = IconPacks.textPrefix(folder?.icon ?: "") + (folder?.name ?: "") + " (" + items.size + ")"
             if (folderId == FolderStore.PAPELERA) {
                 actions.addView(actionBtn("Vaciar") { emptyTrash() })
             }
@@ -132,7 +132,7 @@ class FolderActivity : Activity() {
 
     private fun moveSelected() {
         val folders = FolderStore.all(this).filter { it.id != folderId }
-        val names = folders.map { it.icon + " " + it.name }.toTypedArray()
+        val names = folders.map { IconPacks.textPrefix(it.icon) + it.name }.toTypedArray()
         AlertDialog.Builder(this)
             .setTitle("Mover " + selected.size + " a…")
             .setItems(names) { _, which ->

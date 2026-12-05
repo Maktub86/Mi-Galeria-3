@@ -52,7 +52,6 @@ class MainActivity : Activity() {
         val folder: Folder?
     )
 
-    private val newId = "__new"
     private val tileViews = LinkedHashMap<String, View>()
 
     private val palette = listOf(
@@ -321,7 +320,11 @@ class MainActivity : Activity() {
         val buttons = LinearLayout(this)
         buttons.orientation = LinearLayout.HORIZONTAL
         buttons.gravity = Gravity.CENTER_VERTICAL
-        buttons.addView(headerButton("🎨") { showBackgroundDialog() })
+        // Nueva carpeta va aquí arriba, fuera de los iconos del escritorio
+        buttons.addView(headerButton("📁＋") { showFolderEditor(null) })
+        val lpBg = LinearLayout.LayoutParams(WRAP, WRAP)
+        lpBg.leftMargin = dp(6)
+        buttons.addView(headerButton("🎨") { showBackgroundDialog() }, lpBg)
         val lpWrench = LinearLayout.LayoutParams(WRAP, WRAP)
         lpWrench.leftMargin = dp(6)
         buttons.addView(headerButton("🔧") { showSettingsDialog() }, lpWrench)
@@ -345,18 +348,7 @@ class MainActivity : Activity() {
         box.gravity = Gravity.CENTER_HORIZONTAL
         box.setPadding(0, dp(2), 0, dp(2))
 
-        val ic = TextView(this)
-        ic.text = icon
-        ic.gravity = Gravity.CENTER
-        ic.includeFontPadding = false
-        ic.setTextColor(fg)
-        if (framed) {
-            ic.setTextSize(TypedValue.COMPLEX_UNIT_PX, iconPx * 0.47f)
-            ic.background = folderShape(color, shape, iconPx)
-        } else {
-            ic.setTextSize(TypedValue.COMPLEX_UNIT_PX, iconPx * 0.78f)
-        }
-        box.addView(ic, LinearLayout.LayoutParams(iconPx, iconPx))
+        box.addView(iconView(icon, color, shape, iconPx, framed), LinearLayout.LayoutParams(iconPx, iconPx))
 
         val tv = TextView(this)
         tv.text = label
@@ -370,6 +362,28 @@ class MainActivity : Activity() {
 
         box.setOnClickListener { onClick() }
         return box
+    }
+
+    // Dibuja un icono: emoji (pack Clásico) o imagen (packs como Kawaii), con o sin marco
+    private fun iconView(icon: String, color: Int, shape: Int, iconPx: Int, framed: Boolean): View {
+        val frame = FrameLayout(this)
+        if (framed) frame.background = folderShape(color, shape, iconPx)
+        if (IconPacks.isImage(icon)) {
+            val iv = ImageView(this)
+            iv.scaleType = ImageView.ScaleType.FIT_CENTER
+            iv.setImageBitmap(IconPacks.bitmap(this, icon))
+            val inner = if (framed) (iconPx * 0.74f).toInt() else iconPx
+            frame.addView(iv, FrameLayout.LayoutParams(inner, inner, Gravity.CENTER))
+        } else {
+            val ic = TextView(this)
+            ic.text = icon
+            ic.gravity = Gravity.CENTER
+            ic.includeFontPadding = false
+            ic.setTextColor(fg)
+            ic.setTextSize(TypedValue.COMPLEX_UNIT_PX, iconPx * (if (framed) 0.47f else 0.78f))
+            frame.addView(ic, FrameLayout.LayoutParams(MATCH, MATCH))
+        }
+        return frame
     }
 
     // Mantener pulsado = coger el icono y arrastrarlo. Si se suelta sin moverlo sale un menú.
@@ -476,7 +490,7 @@ class MainActivity : Activity() {
         var best: String? = null
         var bestD = Float.MAX_VALUE
         for ((id, tv) in tileViews) {
-            if (id == item.id || id == newId) continue
+            if (id == item.id) continue
             val l = IntArray(2)
             tv.getLocationOnScreen(l)
             val ox = l[0] + tv.width / 2f
@@ -538,17 +552,22 @@ class MainActivity : Activity() {
         box.orientation = LinearLayout.VERTICAL
         box.setPadding(dp(20), dp(8), dp(20), dp(8))
 
-        val cur = LayoutStore.scale(this, item.id)
+        val cur = LayoutStore.scale(this, item.id).coerceIn(LayoutStore.MIN_SCALE, LayoutStore.MAX_SCALE)
         val label = TextView(this)
         label.text = "Tamaño de este icono: " + cur + " %"
         box.addView(label)
 
+        val note = TextView(this)
+        note.text = "Solo cambia este icono. Máximo " + LayoutStore.MAX_SCALE + " % (y nunca más ancho que la pantalla)."
+        note.textSize = 12f
+        box.addView(note)
+
         val sb = SeekBar(this)
-        sb.max = 220
-        sb.progress = cur - 30
+        sb.max = LayoutStore.MAX_SCALE - LayoutStore.MIN_SCALE
+        sb.progress = cur - LayoutStore.MIN_SCALE
         sb.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
-                val v = progress + 30
+                val v = progress + LayoutStore.MIN_SCALE
                 label.text = "Tamaño de este icono: " + v + " %"
                 if (fromUser) {
                     LayoutStore.setScale(this@MainActivity, item.id, v)
@@ -612,31 +631,55 @@ class MainActivity : Activity() {
             val label = if (showCount) f.name + "\n" + n else f.name
             items.add(DesktopItem(f.id, label, f.icon, f.color, f.shape, f))
         }
-        items.add(DesktopItem(newId, "Nueva carpeta", "＋", 0x55FFFFFF, 0, null))
-
-        // Tamaño de cada icono (cada uno puede tener el suyo)
-        val tileWs = IntArray(items.size)
-        val iconPxs = IntArray(items.size)
-        var cellW = dp(20)
-        for (k in items.indices) {
-            val want = (wantPx * LayoutStore.scale(this, items[k].id) / 100f).toInt().coerceAtLeast(dp(20))
-            val tw = minOf(maxOf(want, dp(56)), avail)
-            tileWs[k] = tw
-            iconPxs[k] = minOf(want, tw)
-            if (tw > cellW) cellW = tw
-        }
+        // La celda de la cuadrícula sale del tamaño GENERAL, no del icono más grande.
+        // Así agrandar un icono no agranda ni separa los demás.
+        val baseW = minOf(maxOf(wantPx, dp(56)), avail)
         val cols: Int
+        val cellW: Int
         if (colsSetting <= 0) {
-            cols = maxOf(1, (avail + gapH) / (cellW + gapH))
+            cols = maxOf(1, (avail + gapH) / (baseW + gapH))
+            cellW = baseW
         } else {
             cols = colsSetting
             val maxW = (avail - (cols - 1) * gapH) / cols
-            if (cellW > maxW) cellW = maxOf(maxW, dp(20))
-            for (k in items.indices) {
-                if (tileWs[k] > cellW) tileWs[k] = cellW
-                if (iconPxs[k] > tileWs[k]) iconPxs[k] = tileWs[k]
-            }
+            cellW = maxOf(minOf(baseW, maxW), dp(20))
         }
+        val gridW = cols * cellW + (cols - 1) * gapH
+
+        // Tamaño de cada icono (cada uno el suyo, con tope). Un icono grande ocupa
+        // varias celdas seguidas en vez de empujar a todos.
+        val maxIconPx = minOf(dp(LayoutStore.MAX_ICON_DP), gridW)
+        val tileWs = IntArray(items.size)
+        val iconPxs = IntArray(items.size)
+        val spans = IntArray(items.size)
+        val spanWs = IntArray(items.size)
+        for (k in items.indices) {
+            val want = (wantPx * LayoutStore.scale(this, items[k].id) / 100f).toInt().coerceIn(dp(20), maxIconPx)
+            val tw = minOf(maxOf(want, dp(56)), avail)
+            var span = (tw + gapH + cellW + gapH - 1) / (cellW + gapH)
+            span = span.coerceIn(1, cols)
+            val sw = span * cellW + (span - 1) * gapH
+            spans[k] = span
+            spanWs[k] = sw
+            tileWs[k] = if (free) tw else sw
+            iconPxs[k] = minOf(want, tileWs[k])
+        }
+
+        // Reparto en filas: cada icono ocupa "span" celdas; si no cabe, pasa a la fila siguiente
+        val rowOf = IntArray(items.size)
+        val colOf = IntArray(items.size)
+        var curRow = 0
+        var used = 0
+        for (k in items.indices) {
+            if (used > 0 && used + spans[k] > cols) {
+                curRow++
+                used = 0
+            }
+            rowOf[k] = curRow
+            colOf[k] = used
+            used += spans[k]
+        }
+        val rowCount = if (items.isEmpty()) 0 else curRow + 1
 
         // Altura aproximada de cada icono con su nombre
         val estH = IntArray(items.size)
@@ -667,35 +710,32 @@ class MainActivity : Activity() {
             // Cuadrícula centrada; las filas se alinean a la izquierda
             val grid = LinearLayout(this)
             grid.orientation = LinearLayout.VERTICAL
-            var i = 0
-            while (i < views.size) {
+            var k = 0
+            for (r in 0 until rowCount) {
                 val row = LinearLayout(this)
                 row.orientation = LinearLayout.HORIZONTAL
-                for (c in 0 until cols) {
-                    val idx = i + c
-                    if (idx < views.size) {
-                        val lp = LinearLayout.LayoutParams(cellW, WRAP)
-                        if (c < cols - 1) lp.rightMargin = gapH
-                        row.addView(views[idx], lp)
-                    }
+                row.isBaselineAligned = false
+                while (k < views.size && rowOf[k] == r) {
+                    val lp = LinearLayout.LayoutParams(spanWs[k], WRAP)
+                    lp.gravity = Gravity.TOP
+                    if (colOf[k] + spans[k] < cols) lp.rightMargin = gapH
+                    row.addView(views[k], lp)
+                    k++
                 }
                 val rlp = LinearLayout.LayoutParams(WRAP, WRAP)
-                if (i + cols < views.size) rlp.bottomMargin = gapV
+                if (r < rowCount - 1) rlp.bottomMargin = gapV
                 grid.addView(row, rlp)
-                i += cols
             }
-            val glp = LinearLayout.LayoutParams(WRAP, WRAP)
+            val glp = LinearLayout.LayoutParams(gridW, WRAP)
             glp.gravity = Gravity.CENTER_HORIZONTAL
             content.addView(grid, glp)
         } else {
             // Modo libre: cada icono va donde lo dejaste. Los que no has movido
             // empiezan en el sitio que tendrían en la cuadrícula.
-            val rowCount = (items.size + cols - 1) / cols
             val rowH = IntArray(rowCount)
             for (k in items.indices) {
-                if (estH[k] > rowH[k / cols]) rowH[k / cols] = estH[k]
+                if (estH[k] > rowH[rowOf[k]]) rowH[rowOf[k]] = estH[k]
             }
-            val gridW = cols * cellW + (cols - 1) * gapH
             val x0 = maxOf(0, (avail - gridW) / 2)
 
             val canvas = FrameLayout(this)
@@ -709,11 +749,9 @@ class MainActivity : Activity() {
                     px = (LayoutStore.posX(this, id) * d).toInt()
                     py = (LayoutStore.posY(this, id) * d).toInt()
                 } else {
-                    val col = k % cols
-                    val row = k / cols
                     var yy = 0
-                    for (r in 0 until row) yy += rowH[r] + gapV
-                    px = x0 + col * (cellW + gapH) + (cellW - tileWs[k]) / 2
+                    for (r in 0 until rowOf[k]) yy += rowH[r] + gapV
+                    px = x0 + colOf[k] * (cellW + gapH) + (spanWs[k] - tileWs[k]) / 2
                     py = yy
                 }
                 px = px.coerceIn(0, maxOf(0, avail - tileWs[k]))
@@ -730,7 +768,7 @@ class MainActivity : Activity() {
         }
 
         val hint = TextView(this)
-        hint.text = "Toca una carpeta para abrirla. Mantén pulsada una carpeta y arrástrala para moverla; si la sueltas sin moverla, sale un menú para editarla o cambiar su tamaño. Con 🔧 eliges cuadrícula o modo libre, tamaño, separación y marco; con 🎨, el fondo."
+        hint.text = "Toca una carpeta para abrirla. Mantén pulsada una carpeta y arrástrala para moverla; si la sueltas sin moverla, sale un menú para editarla o cambiar el tamaño solo de ese icono. Con 📁＋ creas una carpeta nueva; con 🔧 eliges cuadrícula o modo libre, tamaño, separación y marco; con 🎨, el fondo."
         hint.textSize = 12f
         styleText(hint)
         hint.setPadding(dp(8), dp(16), dp(8), 0)
@@ -874,10 +912,107 @@ class MainActivity : Activity() {
         nameEt.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
         box.addView(nameEt)
 
+        // ----- Icono: se elige por packs (Clásico, Kawaii, y los que se añadan) -----
+        var icon = existing?.icon ?: "📁"
+        val packs = IconPacks.packs(this)
+        var packIdx = packs.indexOfFirst { it.id == IconPacks.packOf(icon) }.coerceAtLeast(0)
+
+        val iconTitle = TextView(this)
+        iconTitle.text = "Icono"
+        iconTitle.setPadding(0, dp(10), 0, dp(2))
+        box.addView(iconTitle)
+
+        val tabs = LinearLayout(this)
+        tabs.orientation = LinearLayout.HORIZONTAL
+        val tabScroll = android.widget.HorizontalScrollView(this)
+        tabScroll.isHorizontalScrollBarEnabled = false
+        tabScroll.addView(tabs)
+        box.addView(tabScroll)
+
         val iconEt = EditText(this)
-        iconEt.hint = "Icono (un emoji)"
-        iconEt.setText(existing?.icon ?: "📁")
+        iconEt.hint = "…o escribe un emoji"
+        iconEt.setText(if (IconPacks.isImage(icon)) "" else icon)
         box.addView(iconEt)
+
+        val iconGrid = LinearLayout(this)
+        iconGrid.orientation = LinearLayout.VERTICAL
+        box.addView(iconGrid)
+
+        val tabViews = ArrayList<TextView>()
+        val cellViews = HashMap<String, View>()
+
+        fun markSelected() {
+            for ((ic, v) in cellViews) {
+                v.background = if (ic == icon) {
+                    val g = rounded(0x33FFFFFF, dp(10).toFloat())
+                    g.setStroke(dp(2), 0xFF1E88E5.toInt())
+                    g
+                } else {
+                    null
+                }
+            }
+        }
+
+        fun showPack() {
+            for (i in tabViews.indices) tabViews[i].alpha = if (i == packIdx) 1f else 0.45f
+            val pack = packs[packIdx]
+            iconEt.visibility = if (pack.id == IconPacks.CLASSIC) View.VISIBLE else View.GONE
+            iconGrid.removeAllViews()
+            cellViews.clear()
+            for (chunk in pack.icons.chunked(6)) {
+                val rowLl = LinearLayout(this)
+                rowLl.orientation = LinearLayout.HORIZONTAL
+                for (ic in chunk) {
+                    val cell = FrameLayout(this)
+                    cell.setPadding(dp(3), dp(3), dp(3), dp(3))
+                    val inner = iconView(ic, 0, 0, dp(38), false)
+                    if (inner is FrameLayout && inner.childCount > 0) {
+                        val child = inner.getChildAt(0)
+                        if (child is TextView) child.setTextColor(Color.BLACK)
+                    }
+                    cell.addView(inner, FrameLayout.LayoutParams(dp(38), dp(38), Gravity.CENTER))
+                    cell.setOnClickListener {
+                        icon = ic
+                        if (!IconPacks.isImage(ic)) iconEt.setText(ic)
+                        markSelected()
+                    }
+                    rowLl.addView(cell, LinearLayout.LayoutParams(dp(46), dp(46)))
+                    cellViews[ic] = cell
+                }
+                iconGrid.addView(rowLl)
+            }
+            markSelected()
+        }
+
+        for (i in packs.indices) {
+            val tv = TextView(this)
+            tv.text = packs[i].name
+            tv.textSize = 13f
+            tv.setTextColor(Color.WHITE)
+            tv.setPadding(dp(12), dp(7), dp(12), dp(7))
+            tv.background = rounded(0xFF546E7A.toInt(), dp(14).toFloat())
+            tv.setOnClickListener {
+                packIdx = i
+                showPack()
+            }
+            val lp = LinearLayout.LayoutParams(WRAP, WRAP)
+            lp.setMargins(0, dp(2), dp(6), dp(6))
+            tabs.addView(tv, lp)
+            tabViews.add(tv)
+        }
+
+        iconEt.addTextChangedListener(object : android.text.TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+            override fun afterTextChanged(s: android.text.Editable?) {
+                val t = s?.toString()?.trim() ?: ""
+                if (t.isNotEmpty() && t != icon) {
+                    icon = t
+                    markSelected()
+                }
+            }
+        })
+        showPack()
 
         val colors = ArrayList<Int>(palette)
         if (!colors.contains(color)) colors.add(0, color)
@@ -969,12 +1104,12 @@ class MainActivity : Activity() {
                 Toast.makeText(this, "Ponle un nombre", Toast.LENGTH_SHORT).show()
                 return@setOnClickListener
             }
-            var icon = iconEt.text.toString().trim()
-            if (icon.isEmpty()) icon = "📁"
+            var finalIcon = icon.trim()
+            if (finalIcon.isEmpty()) finalIcon = "📁"
             if (existing == null) {
-                FolderStore.add(this, name, icon, color, shape)
+                FolderStore.add(this, name, finalIcon, color, shape)
             } else {
-                FolderStore.update(this, Folder(existing.id, name, icon, color, shape))
+                FolderStore.update(this, Folder(existing.id, name, finalIcon, color, shape))
             }
             dlg.dismiss()
             render()

@@ -259,11 +259,17 @@ object LayoutStore {
         prefs(c).edit().putString("order", ids.joinToString(",")).apply()
     }
 
+    // Límites del tamaño propio de cada icono (en % del tamaño general)
+    const val MIN_SCALE = 30
+    const val MAX_SCALE = 250
+    // Tope absoluto en dp, por si el tamaño general también está muy alto
+    const val MAX_ICON_DP = 240
+
     // Tamaño de un icono en porcentaje (100 = tamaño normal)
-    fun scale(c: Context, id: String): Int = prefs(c).getInt("ls_" + id, 100)
+    fun scale(c: Context, id: String): Int = prefs(c).getInt("ls_" + id, 100).coerceIn(MIN_SCALE, MAX_SCALE)
 
     fun setScale(c: Context, id: String, v: Int) {
-        prefs(c).edit().putInt("ls_" + id, v).apply()
+        prefs(c).edit().putInt("ls_" + id, v.coerceIn(MIN_SCALE, MAX_SCALE)).apply()
     }
 
     fun hasPos(c: Context, id: String): Boolean {

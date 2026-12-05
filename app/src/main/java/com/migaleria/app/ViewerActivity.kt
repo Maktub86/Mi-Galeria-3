@@ -146,7 +146,7 @@ class ViewerActivity : Activity() {
     private fun moveCurrent() {
         val item = current() ?: return
         val folders = FolderStore.all(this).filter { it.id != folderId }
-        val names = folders.map { it.icon + " " + it.name }.toTypedArray()
+        val names = folders.map { IconPacks.textPrefix(it.icon) + it.name }.toTypedArray()
         AlertDialog.Builder(this)
             .setTitle("Mover a…")
             .setItems(names) { _, which ->
