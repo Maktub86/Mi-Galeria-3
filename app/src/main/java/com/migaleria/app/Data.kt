@@ -44,6 +44,16 @@ object FolderStore {
     // Carpetas que no se pueden borrar
     fun isCore(id: String): Boolean = id == CAMARA || id == PAPELERA || id == COMICS
 
+    // Las carpetas fijas (Cámara, Papelera, Cómics) no se borran, pero se pueden ocultar del escritorio
+    fun hidden(c: Context): Set<String> =
+        (prefs(c).getString("hidden", "") ?: "").split(",").filter { it.isNotEmpty() }.toSet()
+
+    fun setHidden(c: Context, id: String, hide: Boolean) {
+        val set = hidden(c).toMutableSet()
+        if (hide) set.add(id) else set.remove(id)
+        prefs(c).edit().putString("hidden", set.joinToString(",")).apply()
+    }
+
     // Carpetas donde puede haber fotos y vídeos (todas menos Cómics)
     fun mediaFolders(c: Context): List<Folder> = all(c).filter { it.id != COMICS }
 

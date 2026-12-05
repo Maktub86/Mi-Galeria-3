@@ -545,7 +545,7 @@ class MainActivity : Activity() {
         options.add("✏️  Editar carpeta")
         options.add("🔍  Tamaño")
         options.add("↩  Por defecto")
-        if (canDelete) options.add("🗑  Borrar carpeta")
+        options.add(if (canDelete) "🗑  Borrar carpeta" else "🙈  Ocultar carpeta")
         AlertDialog.Builder(this)
             .setTitle(f.name)
             .setItems(options.toTypedArray()) { _, which ->
@@ -622,8 +622,10 @@ class MainActivity : Activity() {
         tileViews.clear()
         content.addView(headerRow())
 
-        val folders = sortedFolders()
-        val valid = folders.map { it.id }.toSet()
+        val allFolders = sortedFolders()
+        val valid = allFolders.map { it.id }.toSet()
+        val hiddenIds = FolderStore.hidden(this)
+        val folders = allFolders.filter { !hiddenIds.contains(it.id) }
         val counts = HashMap<String, Int>()
         for (m in MediaRepo.items) {
             val f = FolderStore.folderIdOf(this, m, valid)
@@ -802,7 +804,7 @@ class MainActivity : Activity() {
                 when (which) {
                     0 -> showSettingsDialog()
                     1 -> showBackgroundDialog()
-                    2 -> showFolderEditor(null)
+                    2 -> showCreateDialog()
                     else -> showDeleteFoldersDialog()
                 }
             }
@@ -810,14 +812,44 @@ class MainActivity : Activity() {
             .show()
     }
 
-    // Borrar varias carpetas a la vez (Cámara y Papelera no se pueden borrar)
-    private fun showDeleteFoldersDialog() {
-        val list = sortedFolders().filter { !FolderStore.isCore(it.id) }
-        if (list.isEmpty()) {
-            Toast.makeText(this, "No hay carpetas que se puedan borrar", Toast.LENGTH_SHORT).show()
+    // Crear carpeta: una nueva, o volver a poner en el escritorio una de las fijas que esté oculta
+    private fun showCreateDialog() {
+        val hiddenIds = FolderStore.hidden(this)
+        val hiddenFolders = FolderStore.all(this).filter { hiddenIds.contains(it.id) }
+        if (hiddenFolders.isEmpty()) {
+            showFolderEditor(null)
             return
         }
-        val names = list.map { IconPacks.textPrefix(it.icon) + it.name }.toTypedArray()
+        val options = ArrayList<String>()
+        options.add("＋  Carpeta nueva")
+        for (f in hiddenFolders) options.add("↩  Volver a poner " + IconPacks.textPrefix(f.icon) + f.name)
+        AlertDialog.Builder(this)
+            .setTitle("Crear carpeta")
+            .setItems(options.toTypedArray()) { _, which ->
+                if (which == 0) {
+                    showFolderEditor(null)
+                } else {
+                    val f = hiddenFolders[which - 1]
+                    FolderStore.setHidden(this, f.id, false)
+                    refresh()
+                    Toast.makeText(this, f.name + " vuelve a estar en el escritorio", Toast.LENGTH_SHORT).show()
+                }
+            }
+            .setNegativeButton("Cancelar", null)
+            .show()
+    }
+
+    // Borrar varias carpetas a la vez. Las fijas (Cámara, Papelera, Cómics) no se borran: se ocultan
+    private fun showDeleteFoldersDialog() {
+        val hiddenIds = FolderStore.hidden(this)
+        val list = sortedFolders().filter { !hiddenIds.contains(it.id) }
+        if (list.isEmpty()) {
+            Toast.makeText(this, "No hay carpetas en el escritorio", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val names = list.map {
+            IconPacks.textPrefix(it.icon) + it.name + (if (FolderStore.isCore(it.id)) "  (se oculta)" else "")
+        }.toTypedArray()
         val checked = BooleanArray(list.size)
         AlertDialog.Builder(this)
             .setTitle("Elige las carpetas que quieres borrar")
@@ -834,17 +866,32 @@ class MainActivity : Activity() {
             .show()
     }
 
+    // Confirma antes de borrar (las normales) y ocultar (las fijas)
     private fun confirmDelete(folders: List<Folder>) {
-        val msg = if (folders.size == 1) {
-            "¿Seguro que quieres borrar la carpeta \"" + folders[0].name + "\"?"
-        } else {
-            "¿Seguro que quieres borrar estas " + folders.size + " carpetas?\n\n" + folders.joinToString("\n") { "• " + it.name }
+        val toDelete = folders.filter { !FolderStore.isCore(it.id) }
+        val toHide = folders.filter { FolderStore.isCore(it.id) }
+        val sb = StringBuilder()
+        if (toDelete.isNotEmpty()) {
+            sb.append(if (toDelete.size == 1) "Se borra la carpeta:\n" else "Se borran estas " + toDelete.size + " carpetas:\n")
+            for (f in toDelete) sb.append("• ").append(f.name).append("\n")
+            sb.append("Las fotos no se borran: pasan a Cámara.\n")
         }
+        if (toHide.isNotEmpty()) {
+            if (sb.isNotEmpty()) sb.append("\n")
+            sb.append(if (toHide.size == 1) "Se oculta del escritorio:\n" else "Se ocultan del escritorio:\n")
+            for (f in toHide) sb.append("• ").append(f.name).append("\n")
+            sb.append("No se pierde nada. Las vuelves a poner en Ajustes > Crear carpeta.")
+            if (toHide.any { it.id == FolderStore.CAMARA }) {
+                sb.append("\n\nOjo: mientras Cámara esté oculta, las fotos nuevas de la cámara no se verán en el escritorio.")
+            }
+        }
+        val onlyHide = toDelete.isEmpty()
         AlertDialog.Builder(this)
-            .setTitle("Borrar carpeta" + (if (folders.size == 1) "" else "s"))
-            .setMessage(msg + "\n\nLas fotos no se borran: pasan a Cámara.")
-            .setPositiveButton("Sí, borrar") { _, _ ->
-                FolderOps.deleteFolders(this, folders) { refresh() }
+            .setTitle("¿Seguro?")
+            .setMessage(sb.toString().trim())
+            .setPositiveButton(if (onlyHide) "Sí, ocultar" else "Sí, borrar") { _, _ ->
+                for (f in toHide) FolderStore.setHidden(this, f.id, true)
+                if (toDelete.isNotEmpty()) FolderOps.deleteFolders(this, toDelete) { refresh() }
                 refresh()
             }
             .setNegativeButton("Cancelar", null)
