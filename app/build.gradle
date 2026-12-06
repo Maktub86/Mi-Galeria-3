@@ -11,8 +11,8 @@ android {
         applicationId "com.migaleria.app"
         minSdk 30
         targetSdk 34
-        versionCode 5
-        versionName "1.4"
+        versionCode 6
+        versionName "1.5"
     }
 
     signingConfigs {
@@ -51,4 +51,6 @@ dependencies {
     implementation 'androidx.viewpager2:viewpager2:1.0.0'
     // Para abrir los cómics .cbr (RAR)
     implementation 'com.github.junrar:junrar:7.5.5'
+    // Para editar PDF sin perder el texto
+    implementation 'com.tom-roush:pdfbox-android:2.0.27.0'
 }

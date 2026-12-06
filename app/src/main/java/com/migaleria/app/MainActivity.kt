@@ -60,6 +60,8 @@ class MainActivity : Activity() {
         0xFF6D4C41.toInt(), 0xFF757575.toInt(), 0xFF29B6F6.toInt(), 0xFF9CCC65.toInt()
     )
 
+    private lateinit var scroller: ScrollView
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
@@ -78,10 +80,11 @@ class MainActivity : Activity() {
         content = LinearLayout(this)
         content.orientation = LinearLayout.VERTICAL
         content.setPadding(dp(6), dp(6), dp(6), dp(24))
-        val scroll = ScrollView(this)
-        scroll.isVerticalScrollBarEnabled = false
-        scroll.addView(content)
-        root.addView(scroll, FrameLayout.LayoutParams(MATCH, MATCH))
+        scroller = ScrollView(this)
+        scroller.isVerticalScrollBarEnabled = false
+        scroller.overScrollMode = View.OVER_SCROLL_NEVER
+        scroller.addView(content)
+        root.addView(scroller, FrameLayout.LayoutParams(MATCH, MATCH))
 
         setContentView(root)
     }
@@ -373,6 +376,7 @@ class MainActivity : Activity() {
         styleText(tv)
         val lp = LinearLayout.LayoutParams(MATCH, WRAP)
         lp.topMargin = dp(3)
+        if (label.isEmpty()) tv.visibility = View.GONE
         box.addView(tv, lp)
 
         box.setOnClickListener { onClick() }
@@ -641,6 +645,7 @@ class MainActivity : Activity() {
         val wantPx = dp(SettingsStore.iconSize(this))
         val framed = SettingsStore.framed(this)
         val showCount = SettingsStore.showCount(this)
+        val showNames = SettingsStore.showNames(this)
         val colsSetting = SettingsStore.cols(this)
         val free = SettingsStore.free(this)
 
@@ -651,7 +656,10 @@ class MainActivity : Activity() {
                 FolderStore.DESCARGAS -> (counts[f.id] ?: 0) + DownloadsRepo.items.size
                 else -> counts[f.id] ?: 0
             }
-            val label = if (showCount) f.name + "\n" + n else f.name
+            val parts = ArrayList<String>()
+            if (showNames) parts.add(f.name)
+            if (showCount) parts.add(n.toString())
+            val label = parts.joinToString("\n")
             items.add(DesktopItem(f.id, label, f.icon, f.color, f.shape, f))
         }
         // La celda de la cuadrícula sale del tamaño GENERAL, no del icono más grande.
@@ -708,7 +716,8 @@ class MainActivity : Activity() {
         val estH = IntArray(items.size)
         for (k in items.indices) {
             val lblSp = (11f * iconPxs[k] / dp(60)).coerceIn(9f, 18f)
-            estH[k] = iconPxs[k] + dp(14) + (lblSp * d * 2.6f).toInt()
+            val lines = (if (showNames) 1 else 0) + (if (showCount) 1 else 0)
+            estH[k] = iconPxs[k] + dp(8) + (if (lines == 0) 0 else dp(6) + (lblSp * d * 1.3f * lines).toInt())
         }
 
         val views = ArrayList<View>()
@@ -787,8 +796,10 @@ class MainActivity : Activity() {
                 canvas.addView(views[k], lp)
                 if (py + estH[k] > maxBottom) maxBottom = py + estH[k]
             }
-            // Siempre sobra sitio por debajo para seguir arrastrando hacia abajo
-            val canvasH = maxOf(resources.displayMetrics.heightPixels - dp(160), maxBottom + dp(180))
+            // Ocupa la pantalla visible; solo se puede bajar si hay iconos más abajo
+            val screenH = if (scroller.height > 0) scroller.height else resources.displayMetrics.heightPixels - dp(48)
+            val visible = screenH - dp(44) - dp(6) - dp(24) - dp(4)
+            val canvasH = maxOf(visible, maxBottom + dp(8))
             content.addView(canvas, LinearLayout.LayoutParams(MATCH, canvasH))
         }
 
@@ -908,6 +919,10 @@ class MainActivity : Activity() {
         box.orientation = LinearLayout.VERTICAL
         box.setPadding(dp(20), dp(4), dp(20), dp(8))
 
+        // Lo que en modo libre no se usa (ahí cada icono se cambia por separado) se pone en gris
+        val gridOnly = ArrayList<View>()
+        val freeNote = TextView(this)
+
         fun addSlider(title: String, min: Int, max: Int, value: Int, fmt: (Int) -> String, onChange: (Int) -> Unit) {
             val label = TextView(this)
             label.text = title + ": " + fmt(value)
@@ -930,6 +945,17 @@ class MainActivity : Activity() {
                 override fun onStopTrackingTouch(seekBar: SeekBar?) {}
             })
             box.addView(sb)
+            gridOnly.add(label)
+            gridOnly.add(sb)
+        }
+
+        fun applyFreeState() {
+            val free = SettingsStore.free(this)
+            for (v in gridOnly) {
+                v.isEnabled = !free
+                v.alpha = if (free) 0.35f else 1f
+            }
+            freeNote.visibility = if (free) View.VISIBLE else View.GONE
         }
 
         // Modo: dos botones grandes, el elegido resaltado
@@ -956,6 +982,7 @@ class MainActivity : Activity() {
             b.setOnClickListener {
                 SettingsStore.setFree(this, i == 1)
                 paintModes()
+                applyFreeState()
                 refresh()
             }
             val lp = LinearLayout.LayoutParams(0, WRAP, 1f)
@@ -967,6 +994,11 @@ class MainActivity : Activity() {
         val mlp = LinearLayout.LayoutParams(MATCH, WRAP)
         mlp.topMargin = dp(12)
         box.addView(modeRow, mlp)
+
+        freeNote.text = "En modo libre cada icono se mueve y se cambia de tamaño por separado: mantén pulsado un icono."
+        freeNote.textSize = 13f
+        freeNote.setPadding(dp(4), dp(10), dp(4), 0)
+        box.addView(freeNote)
 
         addSlider("Tamaño de los iconos", 36, 140, SettingsStore.iconSize(this), { it.toString() }) {
             SettingsStore.setIconSize(this, it)
@@ -981,25 +1013,25 @@ class MainActivity : Activity() {
             SettingsStore.setCols(this, it)
         }
 
-        val swFrame = Switch(this)
-        swFrame.text = "Marco de color alrededor del icono"
-        swFrame.isChecked = SettingsStore.framed(this)
-        swFrame.setPadding(0, dp(16), 0, dp(4))
-        swFrame.setOnCheckedChangeListener { _, checked ->
-            SettingsStore.setFramed(this, checked)
-            refresh()
+        // Interruptores con Sí / No
+        fun addSwitch(title: String, value: Boolean, onChange: (Boolean) -> Unit) {
+            val sw = Switch(this)
+            sw.text = title
+            sw.textOn = "Sí"
+            sw.textOff = "No"
+            sw.showText = true
+            sw.isChecked = value
+            sw.setPadding(0, dp(14), 0, dp(4))
+            sw.setOnCheckedChangeListener { _, checked ->
+                onChange(checked)
+                refresh()
+            }
+            box.addView(sw)
         }
-        box.addView(swFrame)
-
-        val swCount = Switch(this)
-        swCount.text = "Mostrar cuántas fotos hay"
-        swCount.isChecked = SettingsStore.showCount(this)
-        swCount.setPadding(0, dp(12), 0, dp(4))
-        swCount.setOnCheckedChangeListener { _, checked ->
-            SettingsStore.setShowCount(this, checked)
-            refresh()
-        }
-        box.addView(swCount)
+        addSwitch("Marco de color alrededor del icono", SettingsStore.framed(this)) { SettingsStore.setFramed(this, it) }
+        addSwitch("Mostrar cuántas fotos hay", SettingsStore.showCount(this)) { SettingsStore.setShowCount(this, it) }
+        addSwitch("Mostrar nombres", SettingsStore.showNames(this)) { SettingsStore.setShowNames(this, it) }
+        applyFreeState()
 
         val reset = TextView(this)
         reset.text = "↺ Recolocar todo y poner todos los tamaños iguales"

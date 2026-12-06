@@ -288,6 +288,7 @@ object SettingsStore {
     fun cols(c: Context): Int = prefs(c).getInt("cols", 0)
     fun framed(c: Context): Boolean = prefs(c).getBoolean("framed", true)
     fun showCount(c: Context): Boolean = prefs(c).getBoolean("showCount", true)
+    fun showNames(c: Context): Boolean = prefs(c).getBoolean("showNames", true)
     // false = cuadrícula, true = libre (cada icono donde quieras)
     fun free(c: Context): Boolean = prefs(c).getBoolean("free", false)
 
@@ -297,12 +298,13 @@ object SettingsStore {
     fun setCols(c: Context, v: Int) { prefs(c).edit().putInt("cols", v).apply() }
     fun setFramed(c: Context, v: Boolean) { prefs(c).edit().putBoolean("framed", v).apply() }
     fun setShowCount(c: Context, v: Boolean) { prefs(c).edit().putBoolean("showCount", v).apply() }
+    fun setShowNames(c: Context, v: Boolean) { prefs(c).edit().putBoolean("showNames", v).apply() }
     fun setFree(c: Context, v: Boolean) { prefs(c).edit().putBoolean("free", v).apply() }
 
     fun reset(c: Context) {
         prefs(c).edit()
             .remove("iconSize").remove("gapH").remove("gapV")
-            .remove("cols").remove("framed").remove("showCount").remove("free")
+            .remove("cols").remove("framed").remove("showCount").remove("showNames").remove("free")
             .apply()
     }
 }

@@ -4,6 +4,11 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
+import com.tom_roush.pdfbox.pdmodel.PDDocument
+import com.tom_roush.pdfbox.pdmodel.PDPageContentStream
+import com.tom_roush.pdfbox.pdmodel.graphics.image.LosslessFactory
 import android.graphics.Color
 import android.graphics.Matrix
 import android.graphics.Rect
@@ -27,12 +32,14 @@ import java.io.FileOutputStream
 import java.util.concurrent.Executors
 
 // Editor de PDF: pintar/escribir a mano encima, girar páginas y quitar páginas.
-// Al guardar, cada página se guarda como imagen (el texto ya no se podrá seleccionar).
+// Al guardar sigue siendo el mismo PDF: el texto original se conserva y lo dibujado
+// se añade encima como una capa. Solo si eso falla se guarda cada página como imagen.
 class PdfEditorActivity : Activity() {
 
     private class PageState {
         var deleted = false
-        var edited: File? = null   // la página con los cambios, guardada como imagen temporal
+        var rot = 0                // giros de 90° añadidos (0..3)
+        var overlay: File? = null  // lo dibujado, en PNG transparente, sin el giro añadido
     }
 
     private lateinit var file: File
@@ -255,33 +262,57 @@ class PdfEditorActivity : Activity() {
         if (drawing) Toast.makeText(this, "Para pasar de página usa ◀ ▶", Toast.LENGTH_SHORT).show()
     }
 
-    // Página dibujada a partir del PDF original (o la versión ya editada)
-    private fun pageBitmap(i: Int): Bitmap? {
-        val e = pages[i].edited
-        if (e != null && e.exists()) return BitmapFactory.decodeFile(e.absolutePath)?.copy(Bitmap.Config.ARGB_8888, false)
+    private fun rotated(b: Bitmap, quarters: Int): Bitmap {
+        val q = ((quarters % 4) + 4) % 4
+        if (q == 0) return b
+        val m = Matrix()
+        m.postRotate(90f * q)
+        return Bitmap.createBitmap(b, 0, 0, b.width, b.height, m, true)
+    }
+
+    private fun renderH(i: Int): Int = (renderW.toFloat() * ptH[i] / ptW[i]).toInt().coerceAtLeast(1)
+
+    // Página del PDF original con lo dibujado encima, sin el giro añadido
+    private fun pageBase(i: Int): Bitmap? {
         val r = renderer ?: return null
         val w = renderW
-        val h = (renderW.toFloat() * ptH[i] / ptW[i]).toInt().coerceAtLeast(1)
+        val h = renderH(i)
         val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         bmp.eraseColor(Color.WHITE)
         synchronized(r) {
             r.openPage(i).use { it.render(bmp, Rect(0, 0, w, h), null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY) }
         }
+        val o = pages[i].overlay
+        if (o != null && o.exists()) {
+            BitmapFactory.decodeFile(o.absolutePath)?.let { Canvas(bmp).drawBitmap(it, null, Rect(0, 0, w, h), null) }
+        }
         return bmp
     }
 
-    // Guarda lo dibujado en la página actual antes de irse de ella
+    // Tal y como se ve (con el giro añadido)
+    private fun pageBitmap(i: Int): Bitmap? = pageBase(i)?.let { rotated(it, pages[i].rot) }
+
+    // Guarda lo dibujado en la página actual (en su capa) antes de irse de ella
     private fun commitPage() {
         if (canvasView.strokes.isEmpty()) return
-        val baked = canvasView.bakeStrokes() ?: return
-        storeEdited(index, baked)
+        val shown = canvasView.bitmap ?: return
+        val i = index
+        val layer = Bitmap.createBitmap(shown.width, shown.height, Bitmap.Config.ARGB_8888)
+        val cv = Canvas(layer)
+        for (st in canvasView.strokes) cv.drawPath(st.path, st.paint)
         canvasView.strokes.clear()
-    }
-
-    private fun storeEdited(i: Int, bmp: Bitmap) {
-        val f = File(tmpDir, "p$i.png")
-        FileOutputStream(f).use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
-        pages[i].edited = f
+        // Se deshace el giro para guardarlo en la orientación de la página original
+        val back = rotated(layer, -pages[i].rot)
+        val w = renderW
+        val h = renderH(i)
+        val merged = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val mc = Canvas(merged)
+        val old = pages[i].overlay
+        if (old != null && old.exists()) BitmapFactory.decodeFile(old.absolutePath)?.let { mc.drawBitmap(it, null, Rect(0, 0, w, h), null) }
+        mc.drawBitmap(back, null, Rect(0, 0, w, h), null)
+        val f = File(tmpDir, "o$i.png")
+        FileOutputStream(f).use { merged.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        pages[i].overlay = f
         changed = true
     }
 
@@ -306,12 +337,9 @@ class PdfEditorActivity : Activity() {
     }
 
     private fun rotatePage() {
-        val b = canvasView.bakeStrokes() ?: return
-        canvasView.strokes.clear()
-        val m = Matrix()
-        m.postRotate(90f)
-        val r = Bitmap.createBitmap(b, 0, 0, b.width, b.height, m, true)
-        storeEdited(index, r)
+        commitPage()
+        pages[index].rot = (pages[index].rot + 1) % 4
+        changed = true
         show(index)
     }
 
@@ -347,7 +375,7 @@ class PdfEditorActivity : Activity() {
         }
         AlertDialog.Builder(this)
             .setTitle("Guardar PDF")
-            .setMessage("Ojo: en el PDF guardado las páginas quedan como imagen, así que el texto ya no se podrá seleccionar ni copiar.")
+            .setMessage("Se guarda como PDF normal: el texto se sigue pudiendo seleccionar y lo que has dibujado queda encima.")
             .setPositiveButton("Guardar como copia") { _, _ -> save(false) }
             .setNeutralButton("Sustituir el original") { _, _ ->
                 AlertDialog.Builder(this)
@@ -366,24 +394,15 @@ class PdfEditorActivity : Activity() {
             val dir = file.parentFile ?: Storage.root()
             val tmp = File(dir, "." + file.nameWithoutExtension + ".tmp.pdf")
             var target: File? = null
+            var asImages = false
             val ok = try {
-                val doc = PdfDocument()
-                var n = 0
-                for (i in pages.indices) {
-                    if (pages[i].deleted) continue
-                    val bmp = pageBitmap(i) ?: continue
-                    // Tamaño de la hoja en puntos, igual que el original (y girado si se giró)
-                    val k = ptW[i].toFloat() / renderW
-                    val wPt = (bmp.width * k).toInt().coerceAtLeast(1)
-                    val hPt = (bmp.height * k).toInt().coerceAtLeast(1)
-                    n++
-                    val page = doc.startPage(PdfDocument.PageInfo.Builder(wPt, hPt, n).create())
-                    page.canvas.drawBitmap(bmp, null, Rect(0, 0, wPt, hPt), null)
-                    doc.finishPage(page)
-                    bmp.recycle()
+                try {
+                    saveKeepingText(tmp)
+                } catch (e: Throwable) {
+                    tmp.delete()
+                    saveAsImages(tmp)
+                    asImages = true
                 }
-                FileOutputStream(tmp).use { doc.writeTo(it) }
-                doc.close()
                 val t = if (overwrite) file else freeFile(dir, file.nameWithoutExtension + " (editado)", ".pdf")
                 if (overwrite) {
                     renderer?.close()
@@ -410,7 +429,11 @@ class PdfEditorActivity : Activity() {
             }
             handler.post {
                 if (ok) {
-                    Toast.makeText(this, "Guardado: " + (target?.name ?: ""), Toast.LENGTH_LONG).show()
+                    Toast.makeText(
+                        this,
+                        "Guardado: " + (target?.name ?: "") + (if (asImages) "\n(este PDF no dejaba añadir capas: se ha guardado con las páginas como imagen)" else ""),
+                        Toast.LENGTH_LONG
+                    ).show()
                     setResult(RESULT_OK)
                     finish()
                 } else {
@@ -418,6 +441,56 @@ class PdfEditorActivity : Activity() {
                 }
             }
         }
+    }
+
+    // Abre el PDF original, quita y gira páginas y pone lo dibujado encima. El texto se conserva.
+    private fun saveKeepingText(out: File) {
+        PDFBoxResourceLoader.init(applicationContext)
+        PDDocument.load(file).use { doc ->
+            for (i in pages.indices) {
+                val st = pages[i]
+                if (st.deleted) continue
+                val page = doc.getPage(i)
+                val r0 = page.rotation
+                val o = st.overlay
+                if (o != null && o.exists()) {
+                    val layer = BitmapFactory.decodeFile(o.absolutePath) ?: continue
+                    // La capa está como se ve la página; se pasa a la orientación interna del PDF
+                    val inner = rotated(layer, -(r0 / 90))
+                    val box = page.cropBox
+                    val img = LosslessFactory.createFromImage(doc, inner)
+                    PDPageContentStream(doc, page, PDPageContentStream.AppendMode.APPEND, true, true).use { cs ->
+                        cs.drawImage(img, box.lowerLeftX, box.lowerLeftY, box.width, box.height)
+                    }
+                }
+                if (st.rot != 0) page.rotation = (r0 + st.rot * 90) % 360
+            }
+            for (i in pages.indices.reversed()) {
+                if (pages[i].deleted) doc.removePage(i)
+            }
+            doc.save(out)
+        }
+    }
+
+    // Plan B: cada página como imagen (para PDF que no dejan añadir capas)
+    private fun saveAsImages(out: File) {
+        val doc = PdfDocument()
+                var n = 0
+                for (i in pages.indices) {
+                    if (pages[i].deleted) continue
+                    val bmp = pageBitmap(i) ?: continue
+                    // Tamaño de la hoja en puntos, igual que el original (y girado si se giró)
+                    val k = ptW[i].toFloat() / renderW
+                    val wPt = (bmp.width * k).toInt().coerceAtLeast(1)
+                    val hPt = (bmp.height * k).toInt().coerceAtLeast(1)
+                    n++
+                    val page = doc.startPage(PdfDocument.PageInfo.Builder(wPt, hPt, n).create())
+                    page.canvas.drawBitmap(bmp, null, Rect(0, 0, wPt, hPt), null)
+                    doc.finishPage(page)
+                    bmp.recycle()
+                }
+                FileOutputStream(out).use { doc.writeTo(it) }
+                doc.close()
     }
 
     private fun freeFile(dir: File, base: String, ext: String): File {
