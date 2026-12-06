@@ -6,6 +6,7 @@ import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.provider.MediaStore
+import java.io.File
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.Executors
@@ -20,7 +21,9 @@ data class MediaItem(
     val date: Long,
     val relPath: String,
     val durationMs: Long,
-    val name: String
+    val name: String,
+    // Solo para los PDF de Descargas (no son fotos del sistema)
+    val pdf: File? = null
 )
 
 data class Preset(val name: String, val top: Int, val bottom: Int)
@@ -33,6 +36,7 @@ object FolderStore {
     const val IMPORTANTE = "importante"
     const val PAPELERA = "papelera"
     const val COMICS = "comics"
+    const val DESCARGAS = "descargas"
 
     private const val KEY_FOLDERS = "folders"
     private const val KEY_ASSIGN = "assign"
@@ -42,7 +46,7 @@ object FolderStore {
     private fun prefs(c: Context) = c.getSharedPreferences("galeria", Context.MODE_PRIVATE)
 
     // Carpetas que no se pueden borrar
-    fun isCore(id: String): Boolean = id == CAMARA || id == PAPELERA || id == COMICS
+    fun isCore(id: String): Boolean = id == CAMARA || id == PAPELERA || id == COMICS || id == DESCARGAS
 
     // Las carpetas fijas (Cámara, Papelera, Cómics) no se borran, pero se pueden ocultar del escritorio
     fun hidden(c: Context): Set<String> =
@@ -64,6 +68,7 @@ object FolderStore {
         Folder(TRABAJO, "Trabajo", "💼", 0xFF6D4C41.toInt(), 0),
         Folder(IMPORTANTE, "Importante", "⭐", 0xFFFBC02D.toInt(), 0),
         Folder(COMICS, "Cómics", "📚", 0xFFE53935.toInt(), 0),
+        Folder(DESCARGAS, "Descargas", "⬇️", 0xFF00897B.toInt(), 0),
         Folder(PAPELERA, "Papelera", "🗑", 0xFF757575.toInt(), 0)
     )
 
@@ -92,13 +97,20 @@ object FolderStore {
         } catch (e: Exception) {
             return defaults()
         }
-        // Quien ya tenía la app: se añade la carpeta Cómics una vez
-        if (list.none { it.id == COMICS } && !prefs(c).getBoolean("comicsAdded", false)) {
-            val idx = list.indexOfFirst { it.id == PAPELERA }.let { if (it < 0) list.size else it }
-            list.add(idx, Folder(COMICS, "Cómics", "📚", 0xFFE53935.toInt(), 0))
-            saveFolders(c, list)
+        // Quien ya tenía la app: las carpetas fijas nuevas se añaden una vez (antes de la Papelera)
+        val extras = listOf(
+            Triple(COMICS, "comicsAdded", Folder(COMICS, "Cómics", "📚", 0xFFE53935.toInt(), 0)),
+            Triple(DESCARGAS, "descargasAdded", Folder(DESCARGAS, "Descargas", "⬇️", 0xFF00897B.toInt(), 0))
+        )
+        for ((id, flag, folder) in extras) {
+            if (prefs(c).getBoolean(flag, false)) continue
+            if (list.none { it.id == id }) {
+                val idx = list.indexOfFirst { it.id == PAPELERA }.let { if (it < 0) list.size else it }
+                list.add(idx, folder)
+                saveFolders(c, list)
+            }
+            prefs(c).edit().putBoolean(flag, true).apply()
         }
-        if (!prefs(c).getBoolean("comicsAdded", false)) prefs(c).edit().putBoolean("comicsAdded", true).apply()
         return list
     }
 
@@ -184,6 +196,7 @@ object FolderStore {
     fun defaultFolder(item: MediaItem): String {
         val p = item.relPath.lowercase()
         if (p.contains("whatsapp")) return WHATSAPP
+        if (p.startsWith("download")) return DESCARGAS
         if (p.startsWith("movies")) return PELICULAS
         return CAMARA
     }
@@ -446,5 +459,36 @@ object MediaRepo {
 
         list.sortByDescending { it.date }
         return list
+    }
+}
+
+// PDF que hay en la carpeta Download del móvil (salen en la carpeta Descargas)
+object DownloadsRepo {
+    @Volatile
+    var items: List<MediaItem> = emptyList()
+
+    private val executor = Executors.newSingleThreadExecutor()
+    private val handler = Handler(Looper.getMainLooper())
+
+    fun loadAsync(done: () -> Unit) {
+        executor.execute {
+            val list = scan()
+            items = list
+            handler.post { done() }
+        }
+    }
+
+    private fun scan(): List<MediaItem> {
+        if (!Storage.hasAllFiles()) return emptyList()
+        val base = File(Storage.root(), "Download")
+        if (!base.isDirectory) return emptyList()
+        val out = ArrayList<MediaItem>()
+        base.walkTopDown().maxDepth(4)
+            .filter { it.isFile && it.extension.equals("pdf", true) && !it.name.startsWith(".") }
+            .forEach { f ->
+                val rel = (f.parentFile?.relativeTo(Storage.root())?.path ?: "Download") + "/"
+                out.add(MediaItem("pdf:" + f.absolutePath, Uri.fromFile(f), false, f.lastModified(), rel, 0L, f.name, f))
+            }
+        return out
     }
 }

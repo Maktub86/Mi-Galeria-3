@@ -105,6 +105,7 @@ class MainActivity : Activity() {
         }
         if (Storage.hasAllFiles()) {
             ComicRepo.loadAsync(this) { render() }
+            DownloadsRepo.loadAsync { render() }
         } else {
             val p = getSharedPreferences("galeria", MODE_PRIVATE)
             if (!p.getBoolean("askedAllFiles", false)) {
@@ -157,7 +158,7 @@ class MainActivity : Activity() {
         content.addView(msg)
         val btn = Button(this)
         btn.text = "Dar permiso"
-        btn.setOnClickListener { requestPermissions(neededPermissions(), reqPerm) }
+        btn.setOnClickListener { requestPermissions(neededPermissions() + Manifest.permission.ACCESS_MEDIA_LOCATION, reqPerm) }
         content.addView(btn)
     }
 
@@ -645,7 +646,11 @@ class MainActivity : Activity() {
 
         val items = ArrayList<DesktopItem>()
         for (f in folders) {
-            val n = if (f.id == FolderStore.COMICS) ComicRepo.items.size else (counts[f.id] ?: 0)
+            val n = when (f.id) {
+                FolderStore.COMICS -> ComicRepo.items.size
+                FolderStore.DESCARGAS -> (counts[f.id] ?: 0) + DownloadsRepo.items.size
+                else -> counts[f.id] ?: 0
+            }
             val label = if (showCount) f.name + "\n" + n else f.name
             items.add(DesktopItem(f.id, label, f.icon, f.color, f.shape, f))
         }

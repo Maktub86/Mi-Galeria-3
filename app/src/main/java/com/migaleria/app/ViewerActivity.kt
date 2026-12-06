@@ -33,23 +33,26 @@ class ViewerActivity : Activity() {
     private lateinit var topBar: LinearLayout
     private lateinit var bottomBar: LinearLayout
     private lateinit var titleTv: TextView
+    private lateinit var editBtn: TextView
     private lateinit var adapter: PagerAdapter
     private var items: List<MediaItem> = emptyList()
     private var barsVisible = true
     private val executor = Executors.newFixedThreadPool(2)
     private val handler = Handler(Looper.getMainLooper())
+    private val reqEdit = 7
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         folderId = intent.getStringExtra("folder") ?: FolderStore.CAMARA
-        val start = intent.getIntExtra("position", 0)
-
         val valid = FolderStore.all(this).map { it.id }.toSet()
         items = MediaRepo.items.filter { FolderStore.folderIdOf(this, it, valid) == folderId }
         if (items.isEmpty()) {
             finish()
             return
         }
+        val key = intent.getStringExtra("key")
+        val byKey = if (key != null) items.indexOfFirst { it.key == key } else -1
+        val start = if (byKey >= 0) byKey else intent.getIntExtra("position", 0)
 
         val root = FrameLayout(this)
         root.setBackgroundColor(Color.BLACK)
@@ -83,11 +86,14 @@ class ViewerActivity : Activity() {
         bottomBar.gravity = Gravity.CENTER
         bottomBar.setBackgroundColor(0xAA000000.toInt())
         bottomBar.setPadding(dp(4), dp(8), dp(4), dp(8))
-        bottomBar.addView(barBtn("📁 Mover") { moveCurrent() }, LinearLayout.LayoutParams(0, WRAP, 1f))
+        bottomBar.addView(barBtn("📤\nCompartir") { current()?.let { MediaActions.share(this, listOf(it)) } }, LinearLayout.LayoutParams(0, WRAP, 1f))
+        editBtn = barBtn("✏️\nEditar") { editCurrent() }
+        bottomBar.addView(editBtn, LinearLayout.LayoutParams(0, WRAP, 1f))
+        bottomBar.addView(barBtn("📁\nMover") { moveCurrent() }, LinearLayout.LayoutParams(0, WRAP, 1f))
         if (folderId != FolderStore.PAPELERA) {
-            bottomBar.addView(barBtn("🗑 Papelera") { trashCurrent() }, LinearLayout.LayoutParams(0, WRAP, 1f))
+            bottomBar.addView(barBtn("🗑\nPapelera") { trashCurrent() }, LinearLayout.LayoutParams(0, WRAP, 1f))
         }
-        bottomBar.addView(barBtn("🔍 Abrir con…") { openWith() }, LinearLayout.LayoutParams(0, WRAP, 1f))
+        bottomBar.addView(barBtn("⋯\nMás") { moreMenu() }, LinearLayout.LayoutParams(0, WRAP, 1f))
         root.addView(bottomBar, FrameLayout.LayoutParams(MATCH, WRAP, Gravity.BOTTOM))
 
         setContentView(root)
@@ -114,7 +120,7 @@ class ViewerActivity : Activity() {
     private fun barBtn(text: String, onClick: () -> Unit): TextView {
         val tv = TextView(this)
         tv.text = text
-        tv.textSize = 14f
+        tv.textSize = 12f
         tv.gravity = Gravity.CENTER
         tv.setTextColor(Color.WHITE)
         tv.setPadding(dp(6), dp(10), dp(6), dp(10))
@@ -126,6 +132,8 @@ class ViewerActivity : Activity() {
         if (items.isEmpty()) return
         val pos = pager.currentItem.coerceIn(0, items.size - 1)
         titleTv.text = (pos + 1).toString() + " / " + items.size + "  ·  " + items[pos].name
+        // Los vídeos no se editan aquí
+        editBtn.alpha = if (items[pos].isVideo) 0.35f else 1f
     }
 
     private fun toggleBars() {
@@ -171,16 +179,98 @@ class ViewerActivity : Activity() {
         Toast.makeText(this, "Movido a la papelera", Toast.LENGTH_SHORT).show()
     }
 
-    private fun openWith() {
+    private fun editCurrent() {
         val item = current() ?: return
-        try {
-            val i = Intent(Intent.ACTION_VIEW)
-            i.setDataAndType(item.uri, if (item.isVideo) "video/*" else "image/*")
-            i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            startActivity(i)
-        } catch (e: Exception) {
-            Toast.makeText(this, "No hay otra app para abrirlo", Toast.LENGTH_SHORT).show()
+        if (item.isVideo) {
+            Toast.makeText(this, "Los vídeos no se pueden editar aquí", Toast.LENGTH_SHORT).show()
+            return
         }
+        val i = Intent(this, PhotoEditorActivity::class.java)
+        i.data = item.uri
+        i.putExtra("key", item.key)
+        i.putExtra("name", item.name)
+        i.putExtra("relPath", item.relPath)
+        i.putExtra("date", item.date)
+        startActivityForResult(i, reqEdit)
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == reqEdit && resultCode == RESULT_OK) {
+            val key = current()?.key
+            if (key != null) ThumbLoader.forget(key)
+            val newKey = data?.getStringExtra("newKey")
+            MediaRepo.loadAsync(this) {
+                afterChange()
+                val idx = items.indexOfFirst { it.key == (newKey ?: key) }
+                if (idx >= 0) pager.setCurrentItem(idx, false)
+                adapter.notifyDataSetChanged()
+                updateTitle()
+            }
+        }
+    }
+
+    // Más opciones de la foto o el vídeo
+    private fun moreMenu() {
+        val item = current() ?: return
+        val opts = ArrayList<Pair<String, () -> Unit>>()
+        if (!item.isVideo) opts.add("🖼  Establecer como…" to { MediaActions.setAs(this, item) })
+        opts.add("ℹ️  Información" to { showInfo(item) })
+        opts.add("✎  Cambiar nombre" to { MediaActions.rename(this, item) { afterChange() } })
+        opts.add("↗  Abrir con…" to { MediaActions.openWith(this, item) })
+        opts.add("📄  Copiar a carpeta…" to { copyCurrent() })
+        AlertDialog.Builder(this)
+            .setTitle(item.name)
+            .setItems(opts.map { it.first }.toTypedArray()) { _, which -> opts[which].second() }
+            .setNegativeButton("Cerrar", null)
+            .show()
+    }
+
+    // Para ver dónde se hizo la foto, Android pide un permiso aparte (se pide una vez)
+    private fun showInfo(item: MediaItem) {
+        val p = getSharedPreferences("galeria", MODE_PRIVATE)
+        if (checkSelfPermission(android.Manifest.permission.ACCESS_MEDIA_LOCATION) != android.content.pm.PackageManager.PERMISSION_GRANTED &&
+            !p.getBoolean("askedLocation", false)
+        ) {
+            p.edit().putBoolean("askedLocation", true).apply()
+            pendingInfo = item
+            requestPermissions(arrayOf(android.Manifest.permission.ACCESS_MEDIA_LOCATION), 9)
+            return
+        }
+        MediaActions.info(this, item)
+    }
+
+    private var pendingInfo: MediaItem? = null
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        val it = pendingInfo ?: return
+        pendingInfo = null
+        MediaActions.info(this, it)
+    }
+
+    // Hace una copia de la foto en otra carpeta (la original se queda donde está)
+    private fun copyCurrent() {
+        val item = current() ?: return
+        if (!Storage.hasAllFiles()) {
+            Storage.askAllFiles(this, "Para copiar archivos a otra carpeta, Mi Galería necesita acceso a los archivos del móvil.")
+            return
+        }
+        val folders = FolderStore.mediaFolders(this).filter { Storage.dirOf(it) != null }
+        val names = folders.map { IconPacks.textPrefix(it.icon) + it.name }.toTypedArray()
+        AlertDialog.Builder(this)
+            .setTitle("Copiar a…")
+            .setItems(names) { _, which ->
+                val rel = Storage.dirOf(folders[which]) ?: return@setItems
+                executor.execute {
+                    val ok = Storage.copyItem(applicationContext, item, rel)
+                    handler.post {
+                        Toast.makeText(this, if (ok) "Copiado en " + folders[which].name else "No se pudo copiar", Toast.LENGTH_SHORT).show()
+                        if (ok) MediaRepo.loadAsync(this) { afterChange() }
+                    }
+                }
+            }
+            .show()
     }
 
     private fun playVideo(item: MediaItem) {

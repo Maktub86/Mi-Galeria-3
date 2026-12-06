@@ -100,11 +100,18 @@ object ThumbLoader {
 
     fun cached(key: String): Bitmap? = cache.get(key)
 
+    // Para que se vuelva a sacar la miniatura de una foto que se ha editado
+    fun forget(key: String) {
+        cache.remove(key)
+    }
+
     fun request(app: Context, item: MediaItem, sizePx: Int, onDone: (Bitmap?) -> Unit) {
         executor.execute {
+            val pdf = item.pdf
             val bmp: Bitmap? = try {
-                app.contentResolver.loadThumbnail(item.uri, Size(sizePx, sizePx), null)
-            } catch (e: Exception) {
+                if (pdf != null) ComicCovers.load(app, pdf)
+                else app.contentResolver.loadThumbnail(item.uri, Size(sizePx, sizePx), null)
+            } catch (e: Throwable) {
                 null
             }
             if (bmp != null) cache.put(item.key, bmp)

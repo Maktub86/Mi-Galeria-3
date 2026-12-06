@@ -62,6 +62,7 @@ object Storage {
     // Carpeta del móvil de cada carpeta de la app (Papelera y Cómics no mueven fotos)
     fun dirOf(f: Folder): String? = when (f.id) {
         FolderStore.CAMARA -> CAMERA_DIR
+        FolderStore.DESCARGAS -> "Download/"
         FolderStore.PAPELERA, FolderStore.COMICS -> null
         else -> "DCIM/" + safeName(f.name) + "/"
     }
@@ -101,6 +102,23 @@ object Storage {
         var n = 1
         while (File(dir, "$base ($n)$ext").exists()) n++
         return "$base ($n)$ext"
+    }
+
+    // Copia un archivo a otra carpeta del móvil (con el mismo nombre, o "nombre (1)" si ya existe)
+    fun copyItem(c: Context, item: MediaItem, rel: String): Boolean {
+        if (!hasAllFiles()) return false
+        return try {
+            val dir = File(root(), rel)
+            dir.mkdirs()
+            val target = File(dir, freeName(rel, item.name))
+            c.contentResolver.openInputStream(item.uri)?.use { input ->
+                target.outputStream().use { input.copyTo(it) }
+            } ?: return false
+            MediaScannerConnection.scanFile(c, arrayOf(target.absolutePath), null, null)
+            true
+        } catch (e: Exception) {
+            false
+        }
     }
 
     // Mueve un archivo a otra carpeta del móvil. Devuelve la foto actualizada o null si no se pudo.

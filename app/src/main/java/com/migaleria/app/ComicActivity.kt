@@ -94,6 +94,14 @@ class ComicActivity : Activity() {
         titleTv.setTextColor(Color.WHITE)
         titleTv.maxLines = 1
         topBar.addView(titleTv, LinearLayout.LayoutParams(0, WRAP, 1f))
+        // Compartir, información y (en los PDF) editar
+        if (file.extension.equals("pdf", true)) {
+            topBar.addView(barIcon("✏️") { MediaActions.editPdf(this, file) })
+        }
+        topBar.addView(barIcon("📤") {
+            MediaActions.shareFile(this, file, if (file.extension.equals("pdf", true)) "application/pdf" else "application/octet-stream")
+        })
+        topBar.addView(barIcon("ℹ️") { MediaActions.fileInfo(this, file) })
         root.addView(topBar, FrameLayout.LayoutParams(MATCH, WRAP, Gravity.TOP))
 
         bottomBar = LinearLayout(this)
@@ -162,6 +170,25 @@ class ComicActivity : Activity() {
                 if (start > 0) Toast.makeText(this, "Sigues por la página " + (start + 1), Toast.LENGTH_SHORT).show()
             }
         }
+    }
+
+    private var openedStamp = 0L
+
+    override fun onResume() {
+        super.onResume()
+        // Si el PDF se ha sustituido al editarlo, se vuelve a abrir
+        val stamp = file.lastModified()
+        if (openedStamp == 0L) openedStamp = stamp
+        else if (stamp != openedStamp) recreate()
+    }
+
+    private fun barIcon(text: String, onClick: () -> Unit): TextView {
+        val t = TextView(this)
+        t.text = text
+        t.textSize = 19f
+        t.setPadding(dp(10), dp(6), dp(10), dp(6))
+        t.setOnClickListener { onClick() }
+        return t
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {

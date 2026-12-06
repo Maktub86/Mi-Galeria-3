@@ -22,7 +22,8 @@ private class ThumbHolder(
     val frame: FrameLayout,
     val img: ImageView,
     val badge: TextView,
-    val check: TextView
+    val check: TextView,
+    val pdfBadge: TextView
 ) : RecyclerView.ViewHolder(frame)
 
 class FolderActivity : Activity() {
@@ -88,12 +89,19 @@ class FolderActivity : Activity() {
         if (MediaRepo.items.isEmpty()) {
             MediaRepo.loadAsync(this) { reload() }
         }
+        if (folderId == FolderStore.DESCARGAS) DownloadsRepo.loadAsync { reload() }
     }
 
     private fun reload() {
         val folders = FolderStore.all(this)
         val valid = folders.map { it.id }.toSet()
-        items = MediaRepo.items.filter { FolderStore.folderIdOf(this, it, valid) == folderId }
+        val media = MediaRepo.items.filter { FolderStore.folderIdOf(this, it, valid) == folderId }
+        // En Descargas salen también los PDF
+        items = if (folderId == FolderStore.DESCARGAS) {
+            (media + DownloadsRepo.items).sortedByDescending { it.date }
+        } else {
+            media
+        }
         adapter.notifyDataSetChanged()
         updateBar()
     }
@@ -118,6 +126,7 @@ class FolderActivity : Activity() {
             }
         } else {
             titleTv.text = selected.size.toString() + " seleccionadas"
+            actions.addView(actionBtn("📤") { MediaActions.share(this, items.filter { selected.contains(it.key) }) })
             actions.addView(actionBtn("Mover") { moveSelected() })
             if (folderId != FolderStore.PAPELERA) {
                 actions.addView(actionBtn("🗑") { trashSelected() })
@@ -181,13 +190,19 @@ class FolderActivity : Activity() {
 
     private fun onItemClick(position: Int) {
         if (position < 0 || position >= items.size) return
+        val item = items[position]
+        val pdf = item.pdf
         if (selected.isNotEmpty()) {
-            toggle(position)
+            if (pdf == null) toggle(position)
+            return
+        }
+        if (pdf != null) {
+            MediaActions.openPdf(this, pdf)
             return
         }
         val i = Intent(this, ViewerActivity::class.java)
         i.putExtra("folder", folderId)
-        i.putExtra("position", position)
+        i.putExtra("key", item.key)
         startActivity(i)
     }
 
@@ -228,7 +243,19 @@ class FolderActivity : Activity() {
             clp.setMargins(0, dp(4), dp(4), 0)
             frame.addView(check, clp)
 
-            return ThumbHolder(frame, img, badge, check)
+            // Marca "PDF" arriba a la derecha
+            val pdfBadge = TextView(c)
+            pdfBadge.text = "PDF"
+            pdfBadge.textSize = 10f
+            pdfBadge.setTypeface(pdfBadge.typeface, Typeface.BOLD)
+            pdfBadge.setTextColor(Color.WHITE)
+            pdfBadge.setPadding(dp(5), dp(1), dp(5), dp(1))
+            pdfBadge.background = rounded(0xFFE53935.toInt(), dp(4).toFloat())
+            val plp = FrameLayout.LayoutParams(WRAP, WRAP, Gravity.TOP or Gravity.END)
+            plp.setMargins(0, dp(5), dp(5), 0)
+            frame.addView(pdfBadge, plp)
+
+            return ThumbHolder(frame, img, badge, check, pdfBadge)
         }
 
         override fun getItemCount(): Int = items.size
@@ -246,7 +273,12 @@ class FolderActivity : Activity() {
                 }
             }
 
-            if (item.isVideo) {
+            h.pdfBadge.visibility = if (item.pdf != null) View.VISIBLE else View.GONE
+            if (item.pdf != null) {
+                h.badge.visibility = View.VISIBLE
+                h.badge.text = item.name
+                h.badge.maxLines = 1
+            } else if (item.isVideo) {
                 h.badge.visibility = View.VISIBLE
                 h.badge.text = "▶ " + formatDuration(item.durationMs)
             } else {
@@ -260,7 +292,14 @@ class FolderActivity : Activity() {
             h.frame.setOnClickListener { onItemClick(h.bindingAdapterPosition) }
             h.frame.setOnLongClickListener {
                 val p = h.bindingAdapterPosition
-                if (p >= 0 && p < items.size) toggle(p)
+                if (p >= 0 && p < items.size) {
+                    val it2 = items[p]
+                    if (it2.pdf != null) {
+                        MediaActions.pdfMenu(this@FolderActivity, it2, it2.name) { DownloadsRepo.loadAsync { reload() } }
+                    } else {
+                        toggle(p)
+                    }
+                }
                 true
             }
         }

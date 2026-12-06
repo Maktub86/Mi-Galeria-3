@@ -25,6 +25,7 @@ private class ComicHolder(
     val box: LinearLayout,
     val cover: ImageView,
     val badge: TextView,
+    val pdfBadge: TextView,
     val title: TextView,
     val sub: TextView
 ) : RecyclerView.ViewHolder(box)
@@ -164,6 +165,16 @@ class ComicLibraryActivity : Activity() {
             val bl = FrameLayout.LayoutParams(WRAP, WRAP, Gravity.BOTTOM or Gravity.END)
             bl.setMargins(0, 0, dp(4), dp(4))
             coverFrame.addView(badge, bl)
+            val pdfBadge = TextView(c)
+            pdfBadge.text = "PDF"
+            pdfBadge.textSize = 10f
+            pdfBadge.setTypeface(pdfBadge.typeface, Typeface.BOLD)
+            pdfBadge.setTextColor(Color.WHITE)
+            pdfBadge.setPadding(dp(5), dp(1), dp(5), dp(1))
+            pdfBadge.background = rounded(0xFFE53935.toInt(), dp(4).toFloat())
+            val pl = FrameLayout.LayoutParams(WRAP, WRAP, Gravity.TOP or Gravity.END)
+            pl.setMargins(0, dp(4), dp(4), 0)
+            coverFrame.addView(pdfBadge, pl)
             val coverH = ((cellW - dp(10)) * 1.5f).toInt()
             box.addView(coverFrame, LinearLayout.LayoutParams(MATCH, coverH))
 
@@ -179,7 +190,7 @@ class ComicLibraryActivity : Activity() {
             sub.setTextColor(0xFF9AA0A6.toInt())
             sub.maxLines = 1
             box.addView(sub)
-            return ComicHolder(box, cover, badge, title, sub)
+            return ComicHolder(box, cover, badge, pdfBadge, title, sub)
         }
 
         override fun getItemCount(): Int = items.size
@@ -188,6 +199,7 @@ class ComicLibraryActivity : Activity() {
             val comic = items[position]
             val key = comic.file.absolutePath
             h.title.text = comic.title
+            h.pdfBadge.visibility = if (comic.file.extension.equals("pdf", true)) View.VISIBLE else View.GONE
             h.sub.text = comic.series
             h.sub.visibility = if (comic.series.isEmpty()) View.GONE else View.VISIBLE
 
